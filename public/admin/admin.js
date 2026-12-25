@@ -344,7 +344,7 @@ async function setView(view) {
 // ============================ 视图：总览 ============================
 function heroArt() {
   return `<svg viewBox="0 0 260 160" aria-hidden="true">
-    <defs><linearGradient id="hvSun" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f7b380"/><stop offset="1" stop-color="#d15e35"/></linearGradient></defs>
+            <defs><linearGradient id="hvSun" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8be9ff"/><stop offset="1" stop-color="#2aa9ee"/></linearGradient></defs>
     <circle class="hv-orbit" cx="130" cy="74" r="56"/><circle class="hv-orbit dash" cx="130" cy="74" r="76"/><circle class="hv-orbit" cx="130" cy="74" r="95" opacity=".45"/>
     <circle class="hv-sun" cx="130" cy="67" r="36"/>
     <path class="hv-back" d="M2 146 58 86l34 27 44-55 47 57 31-29 42 38v22Z"/>

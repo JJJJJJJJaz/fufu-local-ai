@@ -78,7 +78,7 @@ function applyTheme() {
   const theme = resolvedTheme();
   document.documentElement.dataset.theme = theme;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', theme === 'dark' ? '#151411' : '#f3eee4');
+  if (meta) meta.setAttribute('content', theme === 'dark' ? '#08111f' : '#edf5fd');
   renderThemePicker();
 }
 function renderThemePicker() {
