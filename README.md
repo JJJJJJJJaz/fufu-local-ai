@@ -65,6 +65,8 @@
 - 原生 ESM、`node:http`、`node:crypto`（scrypt）、`fetch` 流式适配
 - Windows 10/11：PowerShell 5.1、Windows DPAPI；Chrome/Edge 可选（独立控制台窗口）
 - Windows 桌面版「芙芙启动器」：Electron 34.5.8 桌面壳 + 随安装包提供的现代 Node.js 运行时（用于 `node:sqlite` 网关进程），安装程序使用 Windows 内置 .NET Framework 编译器构建，无需额外安装 Node.js
+- Android 手机端 APK：原生 Java WebView 壳（无第三方 UI/网络库），minSdk 26、targetSdk 34，构建工具为 Android SDK Build-Tools 36.0.0；手机仍需连接用户自己的电脑网关
+- 全平台图标统一由 `public/branding/fufu-mascot.jpg` 生成：网页/PWA、内嵌 SVG favicon、Windows 托盘/安装包/快捷方式 ICO、Android 启动图标
 - 前端：原生 HTML/CSS/ES Modules、Service Worker 离线外壳、本地化 `qrcode-generator`（MIT，历史打包保留）
 - Tailscale Funnel 可选：仅把本机 8787 端口发布为 HTTPS 入口
 
@@ -90,6 +92,8 @@ v0.1.0/
 │  └─ vendor/                                    本地化第三方库与许可证
 ├─ scripts/make_icons.py     生成图标（可选）
 ├─ desktop/                  Windows 桌面版芙芙启动器：Electron 托盘壳、C# 安装/卸载器与打包脚本
+├─ android/                  Android 手机端：原生 Java WebView 壳、芙芙品牌启动图标、APK 构建脚本
+├─ public/branding/          品牌插画母图与图标生成说明
 ├─ tests/                    模拟上游、账户/核心/压缩/DPAPI 测试、真实 Chrome E2E
 ├─ docs/                     （运行时可选生成）
 ├─ data/                     运行时生成，已 gitignore：配置、密钥密文、SQLite、日志
@@ -175,6 +179,33 @@ node scripts/build-windows.mjs --out=dist/win32-x64
 
 > 本版桌面安装包是 v0.1.0 的首个桌面实现：已验证构建、静默安装、托盘壳启动、自带运行时的本地网关启动/退出清理、真实 DPAPI 个人数据加载与卸载；尚未包含代码签名、自动更新、首次配置向导图形化与多语言安装界面。
 
+## 手机版：芙芙 Android APK（v0.1.0）
+
+`android/` 是网页手机端的原生 Android WebView 封装，不复制或改写业务逻辑，不包含模型密钥或账户数据库；登录、邀请码、同步、版权与首次使用声明仍由电脑端芙芙提供。
+
+- 启动图标、应用内标识与网页/PWA/Windows 图标全部来自同一张项目版权人提供的插画母图 `public/branding/fufu-mascot.jpg`。
+- 首次启动进入深海军蓝连接页：输入 `https://…` 或局域网 `http://电脑IP:8787`，校验格式并保存；发布打包时可由 `--default-url=` 为该构建预置地址，通用源码不写死任何维护者域名。
+- 顶部原生栏显示芙芙图标与品牌，提供“刷新”“服务器”设置；主区域承载网关手机网页，开启 JavaScript、DOM Storage、Cookie 持久化；禁用文件访问、混合内容与多窗口，仅允许同一主机在 WebView 内导航，外部链接交给系统浏览器。
+- 主页面连接失败、TLS 证书错误时展示原生错误页与“重试 / 更换服务器”；不会忽略证书错误、不会绕过登录。返回键先回网页上一页；首页按返回只把 App 放入后台并保留登录态。
+- 权限只有 `INTERNET` 与 `ACCESS_NETWORK_STATE`；允许 HTTP 仅用于用户同一局域网自托管地址；`allowBackup=false`。手机仍依赖电脑网关与网络，不是离线独立 AI。
+- 包名 `ai.fufu.mobile`，应用名“芙芙”，版本 `0.1.0`（versionCode 1）；minSdk 26（Android 8.0+），targetSdk 34。发布 APK 使用项目自有的本地 PKCS12/RSA-3072 密钥做 v2+v3 签名；**私钥与口令不存入仓库**，请离线备份 `fufu-release.p12` 与口令，后续升级必须使用同一签名密钥。
+
+从源码构建（Windows、JDK 17+、Android SDK Platform 36 与 Build-Tools 36.0.0；不需要 Gradle/Maven）：
+
+```powershell
+# 1) 首次生成个人签名密钥（示例；请自行保管 p12 与口令文件，不要提交）
+keytool -genkeypair -keystore C:\keys\fufu-release.p12 -storetype PKCS12 -alias fufu -keyalg RSA -keysize 3072 -sigalg SHA256withRSA -validity 10000 -dname "CN=JJJJJJJJaz, OU=Fufu Mobile, O=Fufu, C=CN"
+
+# 2) 从项目根目录构建（通用版不传 default-url；个人构建可预置自己的 HTTPS 入口）
+node android\scripts\build-android.mjs --sdk=D:\APP\AndroidSdk --out=android\dist `
+  --default-url=https://your-fufu.example.ts.net `
+  --keystore=C:\keys\fufu-release.p12 --ks-pass-file=C:\keys\pass.txt
+```
+
+构建脚本直接调用 `aapt2`、`javac`、`d8`、`jar`、`zipalign`、`apksigner`，产物为 `Fufu-Mobile-0.1.0.apk` 与 `android-build-info.json`（含 SHA-256/大小/版本）。图标由 `python scripts/make_icons.py` 从母图重新生成。
+
+> **验证状态**：APK 已编译完成，`aapt2 dump badging/resources` 检查了包名、版本、标签、权限、默认地址与各密度启动图标，`apksigner verify` 通过 v2+v3 签名；**当前电脑没有连接安卓真机、也未启用可运行模拟器的硬件虚拟化，因此尚未完成真机安装/触控/WebView 实机运行验证**。首次安装需允许“安装未知来源应用”；部分厂商系统可能对自签应用显示风险提示。请在可信任网络/电脑上安装。
+
 ## 主要 API 概览
 
 | 方法 | 路径 | 说明 |
@@ -246,13 +277,14 @@ node tests\demo-server.mjs
 - 账户测试覆盖：默认管理员及哈希、用户名/邀请码注册校验、邀请码跨电脑实例拒绝/一次性/撤销/过期、普通账户无管理权限、同账户多设备完整历史同步、不同账户越权隔离、退出仅撤销当前设备、改密、电脑端改管理员用户名/重置密码/升降角色与最后管理员保护、删除设备保留历史、导出脱敏。
 - 浏览器 E2E 覆盖：手机/电脑首次使用版权与退款声明（含 GitHub 地址与已读记忆）、未登录门槛、手机端管理员邀请码、邀请码注册、聊天/流式/停止/刷新恢复、统计与压缩 UI、电脑端账户/设备/模型/对话/日志/设置/关于、修改管理员、删除、导出、离线提示、无 JS/CSP 异常。
 - DPAPI 相关测试仅能在 Windows 当前用户下运行；加解密只能在本机同一用户生效。
+- Android APK 已完成编译、资源/签名/哈希静态验证；尚未做真机安装、Android System WebView 版本兼容、触控/键盘/深色模式或 Funnel 蜂窝网络实测。
 - 真实模型质量、速度与长上下文表现取决于你接入的服务和硬件，本项目不附带也不承诺特定模型/供应商结果。
 
 ## 已知边界与路线
 
 - 不包含备份恢复/导入；导出为单向 JSON。
 - 不做并发排队/配额、账户自助删除界面、云端中转、复杂计费、多租户隔离。
-- 不强制原生 App；已有 PWA 外壳可选。
+- 手机优先使用网页/PWA；Android WebView APK v0.1.0 已构建（依赖电脑网关，非本地推理 App），尚无 iOS IPA、离线模型、推送通知/后台常驻服务；待真机验证后再扩大分发。
 - Windows 桌面版 v0.1.0 已实现基础托盘/自启/阻止睡眠/安装包与卸载器；后续可扩展：代码签名、自动更新、首次配置图形向导、更多模型适配、导出加密等。修改核心源代码或任何商业使用均须事先取得版权人 JJJJJJJJaz 的明确批准。
 
 ## 许可证
@@ -265,3 +297,4 @@ node tests\demo-server.mjs
 - 不得删除、隐藏或绕过首次使用声明、版权声明和许可条款；第三方随附文件（如 `public/vendor/qrcode.mjs`）保留其各自许可。
 - 完整中英文条款以 [LICENSE](LICENSE) 为准；作者官方 GitHub 账号：https://github.com/JJJJJJJJaz ，目标仓库地址：https://github.com/JJJJJJJJaz/fufu-local-ai 。
 - Tailscale 为独立第三方服务，本项目与其无隶属关系。本许可是项目声明而非法律意见；跨境或具体商业争议请依适用法律处理。
+- 品牌图标母图由项目版权人 JJJJJJJJaz 提供并授权本项目使用；角色形象/插画可能涉及第三方知识产权，本许可不授予任何第三方角色、名称、商标或官方授权，对外分发或商业化前请自行确认素材权利。

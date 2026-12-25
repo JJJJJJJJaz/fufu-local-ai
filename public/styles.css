@@ -908,3 +908,27 @@ svg { display: block; }
 :root[data-theme="dark"] .about-mark,
 :root[data-theme="dark"] .boot-mark { background: linear-gradient(145deg, #4cd0fa, #1b63c7); }
 :root[data-theme="dark"] .first-run-refund { background: linear-gradient(145deg, rgba(95, 212, 255, 0.13), rgba(255, 255, 255, 0.022)); }
+
+/* 品牌图标：全部使用项目版权人提供的同一张芙芙插画母图，功能类小图标保持原样。 */
+.boot-mark,
+.seal,
+.brand-mark,
+.about-mark,
+.assistant-avatar {
+  background: #10213a url('/icons/icon-192.png') center / cover no-repeat;
+  border: 1px solid rgba(111, 210, 255, 0.48);
+  box-shadow: 0 8px 22px rgba(10, 53, 108, 0.28);
+}
+.boot-mark { width: 86px; height: 86px; border-radius: 26px; box-shadow: 0 18px 42px rgba(18, 93, 170, 0.34); }
+.seal { border-radius: 17px; }
+.about-mark { border-radius: 19px; }
+.assistant-avatar { border-radius: 10px; box-shadow: 0 5px 12px rgba(11, 51, 101, 0.22); }
+.boot-mark svg,
+.seal svg,
+.brand-mark svg,
+.about-mark svg,
+.assistant-avatar svg { display: none; }
+:root[data-theme="dark"] .assistant-avatar {
+  background: #10213a url('/icons/icon-192.png') center / cover no-repeat;
+  border: 1px solid rgba(111, 210, 255, 0.55);
+}

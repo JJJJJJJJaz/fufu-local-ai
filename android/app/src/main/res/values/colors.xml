@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="fufu_deep">#071221</color>
+    <color name="fufu_navy">#08111F</color>
+    <color name="fufu_surface">#0E1D33</color>
+    <color name="fufu_pearl">#EDF6FF</color>
+    <color name="fufu_soft">#B7CEE6</color>
+    <color name="fufu_cyan">#5FD4FF</color>
+    <color name="fufu_cyan_strong">#8AE3FF</color>
+    <color name="fufu_button_end">#2CAEF0</color>
+    <color name="fufu_gold">#ECD08E</color>
+    <color name="fufu_rose">#FF8DA8</color>
+</resources>

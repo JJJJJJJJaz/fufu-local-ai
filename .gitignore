@@ -3,3 +3,8 @@ node_modules/
 tests/.tmp/
 *.log
 desktop/dist/
+android/dist/
+android/.signing/
+*.keystore
+*.jks
+*.p12

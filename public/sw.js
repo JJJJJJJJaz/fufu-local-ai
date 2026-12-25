@@ -1,6 +1,6 @@
 /* 芙芙 PWA Service Worker：只缓存界面外壳，不缓存任何 /api/ 或 /admin/ 请求。
    电脑离线时，手机仍能从缓存打开应用并显示“请启动电脑”的提示。 */
-const CACHE = 'jinshan-shell-v0.1.0-r6';
+const CACHE = 'jinshan-shell-v0.1.0-r7';
 const PRECACHE = [
   '/',
   '/index.html',
@@ -10,6 +10,7 @@ const PRECACHE = [
   '/markdown.js',
   '/manifest.webmanifest',
   '/icons/icon.svg',
+  '/icons/favicon-64.png',
   '/icons/icon-192.png',
   '/icons/icon-512.png'
 ];

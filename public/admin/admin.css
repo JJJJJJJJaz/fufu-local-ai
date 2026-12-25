@@ -689,3 +689,13 @@ svg { display: block; }
 .hero-visual .hv-back { fill: #1a3b68; }
 .hero-visual .hv-mid { fill: #2561a0; }
 .hero-visual .hv-front { fill: #102d55; }
+
+/* 桌面控制台品牌标识：使用与网页/安装包/手机 APK 相同的插画母图。 */
+.side-mark,
+.about-emblem {
+  background: #10213a url('/icons/icon-192.png') center / cover no-repeat;
+  border: 1px solid rgba(111, 210, 255, 0.52);
+  box-shadow: 0 10px 26px rgba(9, 53, 111, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+.side-mark svg,
+.about-emblem svg { display: none; }

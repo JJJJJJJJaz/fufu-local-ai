@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 通用源码留空，首次启动显示服务器地址设置。个人构建可由打包脚本注入自己的地址，无需改源码。 -->
+    <string name="default_server_url" translatable="false"></string>
+</resources>
