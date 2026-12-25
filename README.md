@@ -4,6 +4,8 @@
 
 芙芙由 **Node.js 单机网关 + 手机网页应用 + 电脑端控制台** 组成。它不绑定任何特定模型、账号或公网域名：你可以接入本机 OpenAI 兼容服务，也可以添加第三方 API；需要远程访问时可通过 Tailscale Funnel 发布 HTTPS 入口，手机无需安装 VPN。
 
+定位、架构、数据模型、许可与路线图见 [PROJECT.md](PROJECT.md)；本文件侧重安装、使用与测试。
+
 > 这个目录是公开源代码的通用发行版，不包含任何真实用户数据、API Key、私钥、域名或维护者的本机配置。运行时数据全部生成在本地 `data/`（默认被 `.gitignore` 忽略）。版权归 GitHub 账号 **JJJJJJJJaz** 所有；公开源代码附带非商业与修改审批限制，详见 [LICENSE](LICENSE)。
 
 ## 功能
@@ -62,6 +64,7 @@
 - Node.js **≥ 22.5**（使用内置 `node:sqlite`，无第三方 npm 运行时依赖）
 - 原生 ESM、`node:http`、`node:crypto`（scrypt）、`fetch` 流式适配
 - Windows 10/11：PowerShell 5.1、Windows DPAPI；Chrome/Edge 可选（独立控制台窗口）
+- Windows 桌面版「芙芙启动器」：Electron 34.5.8 桌面壳 + 随安装包提供的现代 Node.js 运行时（用于 `node:sqlite` 网关进程），安装程序使用 Windows 内置 .NET Framework 编译器构建，无需额外安装 Node.js
 - 前端：原生 HTML/CSS/ES Modules、Service Worker 离线外壳、本地化 `qrcode-generator`（MIT，历史打包保留）
 - Tailscale Funnel 可选：仅把本机 8787 端口发布为 HTTPS 入口
 
@@ -86,10 +89,12 @@ v0.1.0/
 │  ├─ admin/                                     电脑控制台
 │  └─ vendor/                                    本地化第三方库与许可证
 ├─ scripts/make_icons.py     生成图标（可选）
+├─ desktop/                  Windows 桌面版芙芙启动器：Electron 托盘壳、C# 安装/卸载器与打包脚本
 ├─ tests/                    模拟上游、账户/核心/压缩/DPAPI 测试、真实 Chrome E2E
 ├─ docs/                     （运行时可选生成）
 ├─ data/                     运行时生成，已 gitignore：配置、密钥密文、SQLite、日志
-├─ LICENSE                   JAZ 公开源代码非商业许可 1.0（版权归 GitHub 账号 JJJJJJJJaz）
+├─ LICENSE                   Fufu 公开源代码非商业许可 1.0（版权归 GitHub 账号 JJJJJJJJaz）
+├─ PROJECT.md                项目总档：定位/架构/数据模型/许可/路线图
 └─ README.md
 ```
 
@@ -144,6 +149,31 @@ v0.1.0/
 ### 5. 可选：安装到主屏幕
 
 Android Chrome 菜单「添加到主屏幕 / 安装应用」；iPhone Safari 分享 →「添加到主屏幕」。不安装不影响网页使用。首次在线打开后 Service Worker 缓存界面外壳，可在电脑离线时显示“电脑还在休息”的提示。
+
+## 桌面版：芙芙启动器（Windows）
+
+`desktop/` 把原本的命令行启动器升级为原生桌面体验，随包附带网关与 Node.js 运行时，不要求目标电脑已安装 Node.js：
+
+- 独立Electron窗口打开电脑控制台，自动使用本机 DPAPI 管理密钥解锁；保留原有手机网页、账户、模型与数据。
+- 系统托盘常驻：点击图标重新打开控制台；右键可打开手机网页、打开数据目录。
+- 自动启动网关子进程（独立现代 Node.js，支持 `node:sqlite`）；退出启动器时同步结束由它拉起的网关。若检测到脚本实例已在 8787 端口运行，会直接复用而不会重复启动或强行结束它。
+- 可选「开机自动启动」「阻止系统睡眠」；可重启由桌面壳管理的本地网关。
+- 单文件安装包 `Fufu-Setup-0.1.0.exe`：WinForms 安装向导（可选择目录、进度条、完成后启动），释放运行时与网关源码到安装目录，创建桌面与开始菜单快捷方式，并注册当前用户的卸载项；`FufuUninstall.exe` 卸载程序并保留用户数据。
+- 数据目录选择顺序：`FUFU_DATA_DIR` / `JINSHAN_DATA_DIR` 环境变量 → `%APPDATA%\FufuLauncher\launcher.json` 的 `dataDir` → 可执行文件同级 `data/`（便携部署）→ 默认 `%APPDATA%\FufuLauncher\data`。
+- 安装包与程序当前未进行商业代码签名，Windows SmartScreen 可能显示“未知发布者”；请只使用版权人 `JJJJJJJJaz` 发布的文件。第三方 Electron/Chromium/Node 运行时保留各自许可文件。
+
+从源码重新构建（Windows 10/11、Node.js ≥22.5、.NET Framework 4.x）：
+
+```powershell
+cd desktop
+npm install                               # 安装 Electron 开发运行时（仅桌面构建；网关无第三方依赖）
+node scripts/build-windows.mjs --out=dist/win32-x64
+# 产物：dist/win32-x64/Fufu-Setup-0.1.0.exe 与便携目录 Fufu-0.1.0-win32-x64/
+```
+
+打包脚本也支持复用本机 `%LOCALAPPDATA%\electron\Cache` 中已下载的 Electron zip：`--electron-zip=<路径>`。安装器静默参数（供自动化/测试）：`/S`、`/DIR=<ASCII 安装目录>`、`/NOLAUNCH`、`/NOSHORTCUTS`。若自动安装遇到路径编码问题，可先把安装包复制到纯英文路径再运行；安装后的程序可位于中文目录。
+
+> 本版桌面安装包是 v0.1.0 的首个桌面实现：已验证构建、静默安装、托盘壳启动、自带运行时的本地网关启动/退出清理、真实 DPAPI 个人数据加载与卸载；尚未包含代码签名、自动更新、首次配置向导图形化与多语言安装界面。
 
 ## 主要 API 概览
 
@@ -223,7 +253,7 @@ node tests\demo-server.mjs
 - 不包含备份恢复/导入；导出为单向 JSON。
 - 不做并发排队/配额、账户自助删除界面、云端中转、复杂计费、多租户隔离。
 - 不强制原生 App；已有 PWA 外壳可选。
-- 后续可扩展：桌面托盘/开机自启/电脑端安装包、原生壳、更多模型适配、导出加密等。修改核心源代码或任何商业使用均须事先取得版权人 JJJJJJJJaz 的明确批准。
+- Windows 桌面版 v0.1.0 已实现基础托盘/自启/阻止睡眠/安装包与卸载器；后续可扩展：代码签名、自动更新、首次配置图形向导、更多模型适配、导出加密等。修改核心源代码或任何商业使用均须事先取得版权人 JJJJJJJJaz 的明确批准。
 
 ## 许可证
 

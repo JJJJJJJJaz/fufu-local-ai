@@ -1,0 +1,17 @@
+{
+  "name": "fufu-launcher",
+  "productName": "芙芙启动器",
+  "version": "0.1.0",
+  "description": "芙芙桌面启动器：本地 AI 网关托盘程序",
+  "main": "main.cjs",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "JJJJJJJJaz",
+  "scripts": {
+    "start": "electron .",
+    "pack": "node scripts/build-windows.mjs"
+  },
+  "devDependencies": {
+    "electron": "34.5.8"
+  }
+}

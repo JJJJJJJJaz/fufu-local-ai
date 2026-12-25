@@ -8,11 +8,11 @@
 |---|---|
 | 产品名称 | **芙芙**（Fufu） |
 | 桌面入口 / 安装包名称 | **芙芙启动器** |
-| 版本 | `v0.1.0`（Windows 桌面安装包尚未开始） |
+| 版本 | `v0.1.0`（含 Windows 桌面启动器与单文件安装包的首版实现；尚未代码签名） |
 | 作者 / 版权人 | GitHub 账号 **JJJJJJJJaz** |
 | 官方仓库 | https://github.com/JJJJJJJJaz/fufu-local-ai |
 | 许可 | Fufu Public Source Non-Commercial License 1.0（自定义公开源代码非商业许可；见 [LICENSE](LICENSE)） |
-| 技术栈 | Node.js ≥22.5、内置 `node:sqlite`、原生 ESM、原生前端、Windows DPAPI、可选 Tailscale Funnel |
+| 技术栈 | Node.js ≥22.5、内置 `node:sqlite`、原生 ESM、原生前端、Windows DPAPI、可选 Tailscale Funnel；桌面版 Electron 34.5.8 托盘壳 + 随包 Node.js 26.13.0 + .NET Framework WinForms 安装/卸载器 |
 | 内部兼容标识 | `jinshan` / `JINSHAN_*` / `jinshan.db` 等前缀仅作历史数据与配置兼容，不代表对外品牌 |
 
 ## 2. 定位与原则
@@ -125,6 +125,7 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 - `src/`：`account.mjs`（scrypt/用户名/邀请码）、`config.mjs`、`dpapi.mjs`、`memory.mjs`、`store.mjs`、`upstream.mjs`。
 - `public/`：手机网页、`admin/` 控制台、`notice.js`、Service Worker/图标、vendor（qrcode-generator 历史随附 MIT）。
 - `tests/`：mock 上游、账户/核心/压缩/DPAPI 测试、Chrome CDP E2E。
+- `desktop/`：`main.cjs`（Electron 主进程：托盘、独立控制台窗口、网关子进程管理、自启/睡眠、可选便携数据检测）、`installer/FufuSetup.cs`（WinForms 安装向导 + 单文件内嵌压缩负载）、`installer/FufuUninstall.cs`、`scripts/build-windows.mjs`、`assets/fufu.ico`、`package.json`。
 
 首次使用声明由 `public/notice.js` 固定：
 
@@ -157,16 +158,17 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 - 后端 31 项全通过：账户/邀请码/跨设备同步/导出 9 + 流式/错误/中止/模型/删除/导出基础 12 + 自动压缩 7 + DPAPI 3。
 - 真实无头 Chrome 34 项全通过：手机和电脑首用声明、未登录门槛、管理员手机邀请码、邀请码注册、流式/停止/刷新恢复、模型、账户编辑、删除、导出、压缩 UI、离线与无 JS/CSP 错误。
 - 全部使用临时目录与 mock 上游，不读取真实 data。
-- 未验证/未包含：真实手机蜂窝网络实际体验、真实模型特定表现、Windows 安装包、原生 APK、备份恢复导入、数据库整体加密、账户删除/停用 UI、并发配额。
+- 桌面版 v0.1.0：Electron 桌面壳和 C# 安装器已编译；验证了构建、静默安装、卸载、已安装程序启动、加载真实 DPAPI 个人数据、自带 Node 运行时启动本地网关以及退出后网关子进程清理。提示：Electron 运行时嵌入了网关源码但不直接使用其自带 Node 启动网关，而是由 `resources/node/node.exe` 独立进程运行 `server.mjs`，因为 Electron 34 的 Node 不含 `node:sqlite`。安装包未做代码签名、自动更新与图形化首次配置向导。
+- 未验证/未包含：真实手机蜂窝网络实际体验、真实模型特定表现、原生 APK、备份恢复导入、数据库整体加密、账户删除/停用 UI、并发配额。
 
 ## 12. 路线图与部署边界
 
 1. **GitHub 发布**：网络恢复后创建 `JJJJJJJJaz/fufu-local-ai` 并推送通用项目。
-2. **Windows 桌面软件与电脑端安装包（下一优先级）**：把“芙芙启动器”从脚本升级为可安装 Windows 桌面软件；托盘、启动/停止网关、自动打开控制台、开机自启可选、阻止睡眠可选、首次配置引导、卸载升级与签名；技术候选 Electron/Tauri，需结合本机工具链与下载能力确定。桌面壳不得绕过账户、许可、首用声明与非商业限制。
+2. **Windows 桌面软件与电脑端安装包（v0.1.0 首版已实现）**：Electron 34.5.8 托盘壳 + 随包 Node.js 26.13.0 网关 + C# WinForms 单文件安装向导/卸载器。已含托盘打开控制台、外部/自启网关识别、可选开机自启与阻止睡眠、重启由壳管理的网关、数据目录选择（环境变量/launcher.json/便携同级 data/默认用户数据目录）。后续：代码签名、自动更新与升级迁移、图形化首次配置引导、更完整的可访问性/多语言。桌面壳不得绕过账户、许可、首用声明与非商业限制。
 3. 后续：真实手机实机验证、更多模型适配、可选数据库/导出加密；备份恢复此前用户表示可忽略、未排期。
 
 公开上游只包含通用源代码、占位默认值与测试数据；真实密钥、个人数据、真实配置和私有部署文件独立保存在使用者本地，不进入上游。修改核心源码、商业使用或衍生发布须取得版权人 `JJJJJJJJaz` 事先明确批准。
 
 ---
 
-最后更新：2026-12-25 · 芙芙 `v0.1.0` · Copyright © 2026 JJJJJJJJaz. All rights reserved.
+最后更新：2026-12-25 · 芙芙 `v0.1.0`（含桌面启动器与安装包首版） · Copyright © 2026 JJJJJJJJaz. All rights reserved.
