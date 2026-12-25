@@ -221,6 +221,11 @@
       <button id="drawerInviteBtn" class="drawer-invite-btn" type="button" hidden>邀请码</button>
     </div>
     <div class="drawer-links">
+      <button id="manageAccountsBtn" class="drawer-link" type="button" hidden>
+        <span class="drawer-link-icon"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0M16 5.2a3.2 3.2 0 0 1 0 5.6M17.2 14.1a5.2 5.2 0 0 1 3.3 4.9"/></svg></span>
+        <span class="drawer-link-copy"><strong>账户管理</strong><small>查看并删除普通账户</small></span>
+        <svg class="drawer-link-arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+      </button>
       <button id="aboutBtn" class="drawer-link" type="button">
         <span class="drawer-link-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><path d="M12 11v5.2m0-8.4v.2"/></svg></span>
         <span class="drawer-link-copy"><strong>关于芙芙</strong><small>版本、隐私与开源说明</small></span>
@@ -356,6 +361,22 @@
     </div>
     <div id="inviteLatest" class="invite-latest" hidden></div>
     <div id="inviteList" class="invite-list"><div class="invite-empty">正在读取邀请码…</div></div>
+  </section>
+
+  <!-- 底部弹出层：管理员 · 账户管理 -->
+  <section id="accountsSheet" class="sheet invite-sheet accounts-admin-sheet" role="dialog" aria-modal="true" aria-labelledby="accountsAdminTitle" hidden>
+    <div class="sheet-grip"></div>
+    <div class="sheet-head">
+      <div><p class="sheet-kicker">ACCOUNTS · ADMIN ONLY</p><h2 id="accountsAdminTitle">账户管理</h2></div>
+      <button class="icon-button sheet-close" type="button" data-close-sheet aria-label="关闭">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="accounts-admin-policy">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6v5.2c0 4.5 3.1 8 7.5 9.8 4.4-1.8 7.5-5.3 7.5-9.8V6L12 3Z"/><path d="M12 8v5m0 3v.2"/></svg>
+      <p><strong>只有电脑端可以删除管理员账户。</strong> 手机端管理员只能删除普通账户，不能删除自己或其他管理员。删除账户会同时清除其设备、对话、消息与私有日志，<b>无法恢复</b>。</p>
+    </div>
+    <div id="accountsList" class="managed-account-list"><div class="invite-empty">正在读取账户…</div></div>
   </section>
 
   <!-- 底部弹出层：关于 -->

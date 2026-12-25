@@ -90,10 +90,37 @@ async function run() {
   await evaluate(`document.getElementById('inviteCreateBtn').click()`);
   await ph.waitFor(`!document.getElementById('inviteLatest').hidden && /^[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(document.querySelector('#inviteLatest strong')?.textContent || '')`, { timeout: 6000, label: 'admin phone creates invitation' });
   const adminInviteCode = (await evaluate(`document.querySelector('#inviteLatest strong').textContent`)).replace(/-/g, '');
+  // 为手机端管理员删除界面准备一个独立的普通账户，避免影响后续演示数据。
+  const phoneDeleteInvite = await fetch(base + '/api/admin/invitations', { method: 'POST', headers: { 'X-Admin-Token': gw.adminToken, 'Content-Type': 'application/json' }, body: JSON.stringify({ ttlMinutes: 60 }) }).then((r) => r.json());
+  const phoneDeleteReg = await fetch(base + '/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: '手机端待删用户', password: 'delete-phone-123', inviteCode: phoneDeleteInvite.invitation.code, deviceName: '待删除普通手机' }) }).then((r) => r.json());
+  assert.equal(phoneDeleteReg.account.username, '手机端待删用户');
+  const phoneDeleteId = phoneDeleteReg.account.id;
   await sleep(350);
   await ph.screenshot(path.join(SHOTS, '23-phone-admin-invites.png'));
   await evaluate(`document.querySelector('#inviteSheet [data-close-sheet]').click()`);
   await ph.waitFor(`document.getElementById('inviteSheet').hidden`, { label: 'invite sheet closes' });
+  await evaluate(`document.getElementById('menuBtn').click()`);
+  await ph.waitFor(`document.getElementById('drawer').classList.contains('open')`, { label: 'drawer reopens for account management' });
+  assert.equal(await evaluate(`!document.getElementById('manageAccountsBtn').hidden`), true, '管理员应在抽屉看到账户管理入口');
+  await evaluate(`document.getElementById('manageAccountsBtn').click()`);
+  await ph.waitFor(`!document.getElementById('accountsSheet').hidden && !!document.querySelector('#accountsList .managed-account')`, { label: 'mobile admin accounts sheet loads' });
+  const adminPhoneAccounts = await evaluate(`([...document.querySelectorAll('#accountsList .managed-account')]).map((row) => ({ text: row.textContent, admin: row.classList.contains('is-admin'), id: row.dataset.managedAccount, hasDelete: !!row.querySelector('.manage-delete-btn'), hasLock: !!row.querySelector('.managed-account-lock') }))`);
+  const adminPhoneRow = adminPhoneAccounts.find((a) => a.text.includes('admin') && a.admin);
+  assert.ok(adminPhoneRow && adminPhoneRow.hasLock && !adminPhoneRow.hasDelete, '手机管理员不能删除自己或其他管理员');
+  assert.ok(adminPhoneAccounts.filter((a) => a.admin).every((a) => a.hasLock && !a.hasDelete), '所有管理员账户在手机端只显示“仅电脑端可删”');
+  assert.ok(adminPhoneAccounts.some((a) => a.text.includes('演示用户A') && a.hasDelete), '手机管理员可看到普通账户的删除按钮');
+  assert.ok(adminPhoneAccounts.some((a) => a.id === phoneDeleteId && a.hasDelete));
+  await evaluate(`document.querySelector('#accountsList [data-delete-account="${phoneDeleteId}"]').click()`);
+  await ph.waitFor(`document.querySelector('#accountsList [data-delete-account="${phoneDeleteId}"]')?.classList.contains('confirming') && document.querySelector('#accountsList [data-delete-account="${phoneDeleteId}"]').textContent.includes('再点一次永久删除')`, { label: 'mobile account delete awaits second confirmation' });
+  await sleep(250);
+  await ph.screenshot(path.join(SHOTS, '26-phone-account-manage.png'));
+  await evaluate(`document.querySelector('#accountsList [data-delete-account="${phoneDeleteId}"]').click()`);
+  await ph.waitFor(`!document.querySelector('#accountsList [data-managed-account="${phoneDeleteId}"]') && document.getElementById('toastText').textContent.includes('已永久删除普通账户')`, { timeout: 8000, label: 'mobile admin deletes ordinary account' });
+  assert.equal(gw.store.getAccount(phoneDeleteId), null, '手机端删除后账户必须从数据库消失');
+  assert.equal((await fetch(base + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: '手机端待删用户', password: 'delete-phone-123' }) })).status, 401);
+  await evaluate(`document.querySelector('#accountsSheet [data-close-sheet]').click()`);
+  await ph.waitFor(`document.getElementById('accountsSheet').hidden`, { label: 'accounts sheet closes' });
+  step('手机管理员可查看账户并二次确认删除普通账户；管理员账户只显示“仅电脑端可删”，不能互删');
   step('默认管理员 admin 可在手机端登录，管理员手机账户可生成仅本机有效的邀请码');
 
   // 退出管理员账户，改用管理员生成的邀请码注册普通账户；注册后设备自动归属该账户并进入应用
@@ -122,6 +149,7 @@ async function run() {
   assert.equal(await evaluate(`localStorage.getItem('jinshan.token.v1').length > 20`), true);
   assert.equal(await evaluate(`JSON.parse(localStorage.getItem('jinshan.account.v1')).username`), '浏览器用户');
   assert.equal(await evaluate(`document.getElementById('drawerInviteBtn').hidden`), true, '普通账户不应看到邀请码管理入口');
+  assert.equal(await evaluate(`document.getElementById('manageAccountsBtn').hidden`), true, '普通账户不应看到账户管理入口');
   assert.equal(await evaluate(`location.search`), '', '注册成功后应清除 URL 中的邀请码');
   assert.equal(gw.store.getDevice(await evaluate(`JSON.parse(localStorage.getItem('jinshan.device.v1')).id`)).name, '浏览器测试手机');
   step('使用管理员手机生成的邀请码完成用户名注册，设备自动归属新账户并进入网页应用');
@@ -381,6 +409,40 @@ async function run() {
   assert.equal(renamedLogin.account.isAdmin, true);
   assert.ok(!JSON.stringify(renamedLogin).includes('newadmin-pass-123'));
   step('电脑端可设置和修改管理员账户：修改用户名、重置密码并立即生效，密码不回显');
+
+  // 仅电脑端可删除管理员：创建第二个管理员，验证手机管理员无删除入口（上面已测），再由电脑端永久删除。
+  await ad.waitFor(`(() => { const row = [...document.querySelectorAll('.account-row')].find(r => r.textContent.includes('admin-new')); return row && row.querySelector('[data-action="delete-account"]').disabled; })()`, { timeout: 5000, label: 'last remaining admin delete button is disabled' });
+  const tempAdminInv = await fetch(base + '/api/admin/invitations', { method: 'POST', headers: { 'X-Admin-Token': gw.adminToken, 'Content-Type': 'application/json' }, body: JSON.stringify({ ttlMinutes: 60 }) }).then((r) => r.json());
+  const tempAdminReg = await fetch(base + '/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: '桌面待删管理员', password: 'delete-admin-temp-123', inviteCode: tempAdminInv.invitation.code, deviceName: '临时待删管理员手机' }) }).then((r) => r.json());
+  assert.ok(tempAdminReg.account?.id);
+  const tempAdminId = tempAdminReg.account.id;
+  const promoteRes = await fetch(base + `/api/admin/accounts/${tempAdminId}`, { method: 'PUT', headers: { 'X-Admin-Token': gw.adminToken, 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'admin' }) });
+  assert.equal(promoteRes.status, 200);
+  const tempChatRes = await fetch(base + '/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tempAdminReg.token }, body: JSON.stringify({ message: '临时管理员待删除的测试对话' }) });
+  assert.equal(tempChatRes.status, 200);
+  await tempChatRes.text();
+  await ae(`document.querySelector('.nav-item[data-view="settings"]').click()`);
+  await ad.waitFor(`!!document.querySelector('[data-action="refresh-data"]')`, { label: 'settings refresh button available' });
+  await ae(`document.querySelector('[data-action="refresh-data"]').click()`);
+  await ad.waitFor(`document.getElementById('toastText').textContent.includes('数据已刷新')`, { timeout: 8000, label: 'desktop data manually refreshed' });
+  await ae(`document.querySelector('.nav-item[data-view="devices"]').click()`);
+  await ad.waitFor(`[...document.querySelectorAll('.account-row')].some(r => r.textContent.includes('桌面待删管理员') && r.textContent.includes('管理员'))`, { timeout: 8000, label: 'second admin appears in refreshed desktop accounts' });
+  await ae(`document.querySelector('.account-row [data-action="delete-account"][data-id="${tempAdminId}"]').click()`);
+  await ad.waitFor(`!!document.getElementById('deleteAccountConfirmForm')`, { label: 'desktop delete-account confirmation modal opens' });
+  const deleteDialog = await ae(`document.getElementById('deleteAccountConfirmForm').textContent`);
+  for (const kw of ['不可撤销', '桌面待删管理员', '管理员账户只能由电脑端执行删除', '设备会话记录', '全部原始消息', '邀请码']) assert.ok(deleteDialog.includes(kw), `删除账户确认弹窗缺少：${kw}`);
+  await sleep(350);
+  await ad.screenshot(path.join(SHOTS, '25-admin-delete-account.png'));
+  // 必须完整输入目标用户名；错误输入不得发送删除请求。
+  await ae(`(() => { const el = document.getElementById('deleteAccountConfirmInput'); el.value = '错误用户名'; document.getElementById('deleteAccountConfirmForm').requestSubmit(); })()`);
+  await ad.waitFor(`!document.querySelector('#deleteAccountConfirmForm [data-modal-error]').hidden && document.querySelector('#deleteAccountConfirmForm [data-modal-error]').textContent.includes('用户名不匹配')`, { label: 'wrong account confirmation is rejected' });
+  assert.ok(gw.store.getAccount(tempAdminId), '确认文字不匹配时账户不得被删除');
+  await ae(`(() => { const el = document.getElementById('deleteAccountConfirmInput'); el.value = '桌面待删管理员'; document.getElementById('deleteAccountConfirmForm').requestSubmit(); })()`);
+  await ad.waitFor(`document.getElementById('modalRoot').innerHTML === '' && ![...document.querySelectorAll('.account-row')].some(r => r.textContent.includes('桌面待删管理员'))`, { timeout: 10000, label: 'desktop deletes second admin permanently' });
+  assert.equal(gw.store.getAccount(tempAdminId), null, '电脑端删除后管理员账户必须消失');
+  assert.equal((await fetch(base + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: '桌面待删管理员', password: 'delete-admin-temp-123' }) })).status, 401);
+  assert.equal(await ae(`(() => { const row = [...document.querySelectorAll('.account-row')].find(r => r.textContent.includes('admin-new')); return row && row.querySelector('[data-action="delete-account"]').disabled; })()`), true, '删掉第二管理员后，最后管理员删除按钮重新禁用');
+  step('电脑端可永久删除管理员账户：二次确认、校验输入用户名、设备/对话/消息级联清理，最后管理员始终不可删');
 
   // 模型页 + 测试连接
   await ae(`document.querySelector('.nav-item[data-view="models"]').click()`);

@@ -699,3 +699,30 @@ svg { display: block; }
 }
 .side-mark svg,
 .about-emblem svg { display: none; }
+
+/* ============================ 账户永久删除 ============================ */
+.account-actions { flex: none; display: flex; align-items: center; gap: 6px; }
+.account-row .btn.danger-ghost:disabled { opacity: .32; cursor: not-allowed; transform: none; }
+.delete-account-modal { width: min(620px, 100%); }
+.danger-kicker { color: #ff8da8 !important; }
+.delete-account-target { display: flex; align-items: center; gap: 12px; padding: 13px 14px; border-radius: 15px; background: rgba(255, 255, 255, .028); border: 1px solid var(--line); }
+.danger-avatar { background: var(--danger-soft); color: #ff9bb2; border: 1px solid rgba(255, 141, 168, .24); }
+.delete-account-target > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.delete-account-target strong { font-size: 16px; color: #eef6ff; overflow-wrap: anywhere; }
+.delete-account-target span:last-child { font-size: 11px; color: var(--muted); }
+.delete-warning-box { padding: 14px 15px; border-radius: 15px; border: 1px solid rgba(255, 141, 168, .3); background: linear-gradient(145deg, rgba(255, 112, 146, .11), rgba(255, 112, 146, .035)); color: #efb2c0; font-size: 12px; line-height: 1.75; }
+.delete-warning-box > strong { display: flex; align-items: flex-start; gap: 7px; color: #ffadc0; font-weight: 650; }
+.delete-warning-box > strong svg { width: 16px; height: 16px; flex: none; margin-top: 2px; }
+.delete-warning-box p { margin: 8px 0 0; }
+.delete-warning-box p b { color: #ffc1cf; }
+.delete-impact-list { margin: 8px 0 0; padding-left: 19px; display: grid; gap: 3px; color: #d9b6c2; }
+.delete-impact-list b { color: #eef6ff; font-variant-numeric: tabular-nums; }
+.delete-account-modal .field > label { line-height: 1.7; }
+.danger-username { color: #ffadc0 !important; font-style: normal; padding: 1px 6px; border-radius: 5px; background: var(--danger-soft); overflow-wrap: anywhere; }
+.delete-account-modal .btn.danger { background: linear-gradient(135deg, #e56b88, #bd4261); color: #fff6f9; box-shadow: 0 9px 22px rgba(200, 62, 97, .24); }
+.delete-account-modal .btn.danger:disabled { opacity: .55; cursor: wait; transform: none; }
+@media (max-width: 720px) {
+  .account-row { flex-wrap: wrap; }
+  .account-actions { width: 100%; justify-content: flex-end; }
+  .modal-foot { flex-wrap: wrap; }
+}

@@ -35,7 +35,8 @@
 - 用户名 + 密码登录；注册需填写本机邀请码、确认密码、设备名。
 - 登录即绑定当前设备到账户，并同步该账户全部历史对话与完整消息正文。
 - 同账户多设备共享历史；退出只撤销当前设备会话。
-- 管理员账户（通用默认 `admin` / `admin123456`，首次初始化前可由环境变量覆盖）可在手机抽屉生成/复制/撤销本机邀请码。
+- 管理员账户（通用默认 `admin` / `admin123456`，首次初始化前可由环境变量覆盖）可在手机抽屉生成/复制/撤销本机邀请码，并打开「账户管理」。
+- 手机端账户管理：管理员只能删除**普通账户**（连续点击两次“删除 / 再点一次永久删除”）；管理员账户（含当前自己）只显示“仅电脑端可删”，没有任何删除按钮或 API 权限，管理员不能互删。普通账户看不到账户管理入口且接口返回 403。
 - 设置：账户/设备信息、修改登录密码、清空本地缓存、退出、主题。
 - SSE 流式回答、停止并保存部分回答、重新生成、思考折叠、安全 Markdown、代码块复制、模型切换。
 - 用量面板：上下文占比、累计与单轮 tokens、缓存命中率、首字延迟、速度、压缩摘要与整理消耗。
@@ -45,7 +46,7 @@
 
 - 本机 Host 限制 + 独立管理密钥（DPAPI 密文落盘，启动器自动解锁）。
 - 总览：账户数、在线设备数、对话/消息、用量、模型状态、动态。
-- 账户与设备：本机绑定邀请码生成/复制/撤销；账户列表与角色、在线设备数、对话数、tokens；编辑账户可改用户名、重置密码（撤销该账户全部手机旧会话）、设为/取消管理员，至少保留一名管理员；设备按账户展示，可撤销或删除。**删除设备只移除登录记录，不删除账户历史。**
+- 账户与设备：本机绑定邀请码生成/复制/撤销；账户列表与角色、在线设备数、对话数、tokens；编辑账户可改用户名、重置密码（撤销该账户全部手机旧会话）、设为/取消管理员，至少保留一名管理员；**电脑端可永久删除普通账户或管理员账户**，删除前弹出红色危险确认框，列出设备/对话/消息/tokens 影响并要求完整输入目标用户名；最后一名可用管理员删除按钮禁用且 API 返回 `last_admin`。设备按账户展示，可撤销或删除。**删除设备只移除登录记录，不删除账户历史。**
 - 模型：添加/编辑/删除/启停/测试；地址、模型 ID、上下文、最大输出、采样、自动压缩；密钥不回显。
 - 对话记录：按账户、设备、标题、正文搜索；查看消息、思考、错误/中止、用量、压缩归档摘要。
 - 数据管理：清理单条/全部对话、删除单条/清空日志、导出 JSON。
@@ -70,6 +71,8 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 - 数据隔离：对话、消息、压缩记忆通过 `conversations.account_id` 归属账户；手机接口按 `account_id` 校验所有权。
 - 邀请码：12 位随机码（去除易混淆字符）显示 `XXXX-XXXX-XXXX`；默认 24 小时有效（API 5–43200 分钟，环境变量可改默认）；一次性使用、管理员可撤销；`machine_id` 由 MachineGuid 派生并严格匹配当前电脑，跨电脑实例不可用；仅电脑端与 `role=admin` 手机账户可生成/撤销/列出。
 - 电脑端 `PUT /api/admin/accounts/:id`：改用户名、角色、可选重置密码；重置密码同事务撤销该账户全部活跃设备；不能降级最后一名管理员。
+- 删除策略：`DELETE /api/admin/accounts/:id`（仅电脑管理密钥）可删除普通或管理员账户，但最后一名可用管理员返回 400 `last_admin`。手机 `GET /api/account/accounts` 需 `role=admin`，`DELETE /api/account/accounts/:id` 仅允许删除 `role=user`；目标是管理员（包括自己/其他管理员）一律 403 `admin_delete_desktop_only`，不暴露任何手机删除管理员的旁路。未知或已删账户 404 `account_not_found`。
+- 永久删除事务（`Store.deleteAccount`）：先统计并清理目标私有数据，再在同一 SQLite 事务内删除账户。实际删除：所有设备会话及令牌、该账户全部对话、级联删除所有消息（思考/部分回答/摘要/标题/用量）、由该账户设备/对话/`accountId` 关联的私有事件日志、该账户创建的未使用邀请码、与目标设备相关的旧 pair codes。邀请归属处理：已使用且由目标创建的邀请保留历史并将创建者显示为“已删除账户”；由目标使用过的历史邀请保留但 `used_by_account_id=NULL`。拒绝越权/最后管理员发生在事务前，失败不改变数据。删除后调用方写入一条不含目标账户 ID 的脱敏审计事件（仅操作者类型、目标角色、删除数量与提示词中的目标用户名）。其他账户及其设备/对话/模型不受影响。
 - 旧库迁移：历史设备/对话归属默认管理员；旧设备端令牌没有 `account_id` 不能通过账户认证；旧 `/api/pair` 返回 404。
 
 ## 5. SQLite 数据表（`data/jinshan.db`）
@@ -106,14 +109,14 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 
 ## 8. 主要接口
 
-手机/公开：`GET /api/ping`；`POST /api/auth/register`、`/api/auth/login`、`/api/auth/logout`；`GET /api/me`；`POST /api/account/password`；`GET|POST /api/account/invitations`、`DELETE /api/account/invitations/:code`（admin）；`GET|POST /api/conversations`；`GET|PATCH|DELETE /api/conversations/:id`；`POST /api/chat`（SSE：`meta/compression/reasoning/content/usage/done|error`）。
+手机/公开：`GET /api/ping`；`POST /api/auth/register`、`/api/auth/login`、`/api/auth/logout`；`GET /api/me`；`POST /api/account/password`；`GET|POST /api/account/invitations`、`DELETE /api/account/invitations/:code`（admin）；`GET /api/account/accounts`（admin，账户摘要/计数）、`DELETE /api/account/accounts/:id`（admin，且只能删普通账户）；`GET|POST /api/conversations`；`GET|PATCH|DELETE /api/conversations/:id`；`POST /api/chat`（SSE：`meta/compression/reasoning/content/usage/done|error`）。
 
 电脑控制台（仅本机 Host + `X-Admin-Token`）：
 
 - `GET /api/admin/overview`、`GET /api/admin/models`、`POST|PUT|DELETE` 模型、`POST /api/admin/models/:id/test`。
 - `POST /api/admin/settings`、`POST /api/admin/funnel`。
 - `GET|POST /api/admin/invitations`、`DELETE /api/admin/invitations/:code`。
-- `GET /api/admin/accounts`、`PUT /api/admin/accounts/:id`。
+- `GET /api/admin/accounts`、`PUT /api/admin/accounts/:id`、`DELETE /api/admin/accounts/:id`（永久删除；最后管理员禁止）。
 - `GET /api/admin/devices`、`DELETE /api/admin/devices/:id`（撤销）、`DELETE /api/admin/devices/:id/permanent`（删除设备，保留账户历史）。
 - `GET|DELETE /api/admin/conversations`、`GET|DELETE /api/admin/conversations/:id`。
 - `GET|DELETE /api/admin/events`、`DELETE /api/admin/events/:id`。
@@ -157,13 +160,13 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 
 ## 11. 验证状态（通用开源版）
 
-- 后端 31 项全通过：账户/邀请码/跨设备同步/导出 9 + 流式/错误/中止/模型/删除/导出基础 12 + 自动压缩 7 + DPAPI 3。
-- 真实无头 Chrome 34 项全通过：手机和电脑首用声明、未登录门槛、管理员手机邀请码、邀请码注册、流式/停止/刷新恢复、模型、账户编辑、删除、导出、压缩 UI、离线与无 JS/CSP 错误。
+- 后端 34 项全通过：账户/邀请码/跨设备同步/导出/账户删除权限与级联清理 12 + 流式/错误/中止/模型/删除/导出基础 12 + 自动压缩 7 + DPAPI 3。
+- 真实无头 Chrome 36 项全通过：手机和电脑首用声明、未登录门槛、管理员手机邀请码、邀请码注册、手机管理员删除普通账户与管理员的不可删锁、电脑端输入用户名确认后删除管理员与最后管理员锁定、流式/停止/刷新恢复、模型、账户编辑、删除设备/对话/日志、导出、压缩 UI、离线与无 JS/CSP 错误。
 - 全部使用临时目录与 mock 上游，不读取真实 data。
 - 桌面版 v0.1.0：Electron 桌面壳和 C# 安装器已编译；验证了构建、静默安装、卸载、已安装程序启动、加载真实 DPAPI 个人数据、自带 Node 运行时启动本地网关以及退出后网关子进程清理。提示：Electron 运行时嵌入了网关源码但不直接使用其自带 Node 启动网关，而是由 `resources/node/node.exe` 独立进程运行 `server.mjs`，因为 Electron 34 的 Node 不含 `node:sqlite`。安装包未做代码签名、自动更新与图形化首次配置向导。
 - Android 版 v0.1.0：原生 Java WebView 壳已用 JDK25 + Android SDK Build-Tools 36.0.0 / Platform 36 编译为 `ai.fufu.mobile` v0.1.0（versionCode 1，minSdk 26，targetSdk 34），`aapt2 dump badging/resources` 与 `apksigner verify`（v2+v3，RSA-3072，证书主体 `CN=JJJJJJJJaz`）通过；确认 APK 内含新插画启动图标、应用内标识、全部原生页面与注入的默认地址。个人构建默认指向既有 HTTPS Funnel，通用源码默认留空。**未在安卓真机或模拟器上安装运行**：本机无连接设备且虚拟化未启用，触控/WebView 运行/不同厂商 ROM/蜂窝网络实测仍缺。
 - 浏览器 E2E 34 项（含本轮新图标母图注入后的复测）全部通过；验证了手机浅/深色与电脑控制台的新水蓝配色和品牌头像加载、无 CSP/脚本错误。
-- 未验证/未包含：Android 真机运行与兼容性、真实手机蜂窝网络实际体验、真实模型特定表现、iOS IPA、离线端侧推理、备份恢复导入、数据库整体加密、账户删除/停用 UI、并发配额。
+- 未验证/未包含：Android 真机运行与兼容性、真实手机蜂窝网络实际体验、真实模型特定表现、iOS IPA、离线端侧推理、备份恢复导入、数据库整体加密、账户停用/恢复 UI（已实现的是永久删除）、并发配额。
 
 ## 12. 路线图与部署边界
 
@@ -176,4 +179,4 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 
 ---
 
-最后更新：2026-12-26 · 芙芙 `v0.1.0`（含 Windows 桌面启动器/安装包、Android APK 与统一插画图标） · Copyright © 2026 JJJJJJJJaz. All rights reserved.
+最后更新：2026-12-26 · 芙芙 `v0.1.0`（含 Windows 桌面启动器/安装包、Android APK、统一插画图标与账户永久删除） · Copyright © 2026 JJJJJJJJaz. All rights reserved.

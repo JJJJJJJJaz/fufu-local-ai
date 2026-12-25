@@ -362,3 +362,138 @@ test('09 电脑端导出对话记录：包含账户归属与完整原文/摘要�
   // Alice 在改密前设备 A 上还有对话记录，即使设备已删除，导出仍保留
   assert.ok(exportedConv.title.startsWith('Alice 的第一段'));
 });
+
+test('10 删除账户权限：普通用户不能管理账户；手机管理员只能删普通账户，不能删自己或其他管理员；最后管理员不可删', async () => {
+  const owner = gw.store.getAccountByUsernameNorm('山主');
+  S.adminId = owner.id;
+  for (const [method, url] of [['GET', '/api/account/accounts'], ['DELETE', `/api/account/accounts/${owner.id}`]]) {
+    const r = await phone(url, S.tokenB, { method });
+    assert.equal(r.status, 403, `普通账户 ${method} ${url}`);
+    assert.equal(r.json.error.type, 'admin_required');
+  }
+  const list = await phone('/api/account/accounts', S.tokenAdminNew);
+  assert.equal(list.status, 200, list.text);
+  assert.equal(list.json.currentAccountId, owner.id);
+  assert.equal(list.json.canDeleteAdmins, false);
+  assert.ok(list.json.accounts.some((a) => a.username === '山主' && a.role === 'admin'));
+  assert.ok(list.json.accounts.some((a) => a.username === 'Alice' && a.role === 'user'));
+  assert.ok(list.json.accounts.every((a) => !('password_hash' in a) && !('passwordHash' in a)));
+
+  const selfDelete = await phone(`/api/account/accounts/${owner.id}`, S.tokenAdminNew, { method: 'DELETE' });
+  assert.equal(selfDelete.status, 403);
+  assert.equal(selfDelete.json.error.type, 'admin_delete_desktop_only');
+  assert.ok(gw.store.getAccount(owner.id), '手机管理员不得删除自己');
+  assert.equal((await phone('/api/me', S.tokenAdminNew)).status, 200);
+
+  const lastAdmin = await admin(`/api/admin/accounts/${owner.id}`, { method: 'DELETE' });
+  assert.equal(lastAdmin.status, 400);
+  assert.equal(lastAdmin.json.error.type, 'last_admin');
+  assert.ok(gw.store.getAccount(owner.id), '电脑端也不能删除最后一个可用管理员');
+
+  // Carol 通过管理员手机邀请码注册，随后由电脑端提升为管理员；可用于验证“管理员不能互删、电脑端可删管理员”。
+  const inv = await phone('/api/account/invitations', S.tokenAdminNew, { body: { ttlMinutes: 60 } });
+  assert.equal(inv.status, 200, inv.text);
+  const carol = await register('Carol', 'carol-pass-12345', inv.json.invitation.code, 'Carol 手机');
+  assert.equal(carol.status, 200, carol.text);
+  S.accountCarol = carol.json.account.id; S.tokenCarol = carol.json.token; S.deviceCarol = carol.json.device.id;
+  const promoted = await admin(`/api/admin/accounts/${S.accountCarol}`, { method: 'PUT', body: { role: 'admin' } });
+  assert.equal(promoted.status, 200, promoted.text);
+  assert.equal(promoted.json.account.isAdmin, true);
+  const peerDelete = await phone(`/api/account/accounts/${S.accountCarol}`, S.tokenAdminNew, { method: 'DELETE' });
+  assert.equal(peerDelete.status, 403);
+  assert.equal(peerDelete.json.error.type, 'admin_delete_desktop_only');
+  assert.ok(gw.store.getAccount(S.accountCarol), '管理员不能删除其他管理员');
+  assert.equal((await phone('/api/me', S.tokenCarol)).status, 200, '被尝试删除的管理员会话仍然有效');
+});
+
+test('11 手机管理员永久删除普通账户：设备令牌、对话、消息、私有日志全部清理；其他账户不受影响', async () => {
+  const target = gw.store.getAccount(S.accountB);
+  assert.equal(target.role, 'user');
+  const convIds = gw.store.listConversations(S.accountB).map((c) => c.id);
+  assert.ok(convIds.length >= 1);
+  const messagesBefore = Number(gw.store.db.prepare('SELECT COUNT(*) AS n FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.account_id = ?').get(S.accountB).n);
+  assert.ok(messagesBefore >= 2);
+  const removed = await phone(`/api/account/accounts/${S.accountB}`, S.tokenAdminNew, { method: 'DELETE' });
+  assert.equal(removed.status, 200, removed.text);
+  assert.equal(removed.json.ok, true);
+  assert.equal(removed.json.deletedAccount.username, 'Bob');
+  assert.equal(removed.json.deletedAccount.role, 'user');
+  assert.equal(removed.json.counts.conversations, convIds.length);
+  assert.equal(removed.json.counts.messages, messagesBefore);
+  assert.ok(removed.json.counts.activeDevices >= 1);
+  assert.equal(gw.store.getAccount(S.accountB), null);
+  assert.equal(gw.store.getDevice(S.deviceB), null);
+  assert.equal(gw.store.listConversations(S.accountB).length, 0);
+  for (const id of convIds) {
+    assert.equal(gw.store.getConversation(id), null);
+    assert.equal(gw.store.getMessages(id).length, 0);
+    assert.equal(Number(gw.store.db.prepare('SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ?').get(id).n), 0, '消息必须级联清除');
+  }
+  assert.equal(Number(gw.store.db.prepare('SELECT COUNT(*) AS n FROM devices WHERE account_id = ?').get(S.accountB).n), 0);
+  assert.equal((await phone('/api/me', S.tokenB)).status, 401, '被删账户旧令牌立即失效');
+  assert.equal((await login('Bob', 'bob-pass-12345')).status, 401);
+  assert.ok(gw.store.getConversation(S.convA), '其他账户对话不受影响');
+  assert.ok(gw.store.getMessages(S.convA).length >= 2);
+  assert.equal((await phone('/api/me', S.tokenAdminNew)).status, 200, '执行删除的管理员保持在线');
+  assert.ok((await admin('/api/admin/events')).json.events.some((e) => e.type === 'account.deleted' && e.data?.deletedBy === 'mobile-admin'));
+});
+
+test('12 电脑端可永久删除管理员与普通账户，但始终保留至少一名管理员；邀请码关联与私有数据正确清理', async () => {
+  const carolDelete = await admin(`/api/admin/accounts/${S.accountCarol}`, { method: 'DELETE' });
+  assert.equal(carolDelete.status, 200, carolDelete.text);
+  assert.equal(carolDelete.json.deletedAccount.username, 'Carol');
+  assert.equal(carolDelete.json.deletedAccount.role, 'admin');
+  assert.ok(carolDelete.json.counts.activeDevices >= 1);
+  assert.equal(gw.store.getAccount(S.accountCarol), null);
+  assert.equal((await phone('/api/me', S.tokenCarol)).status, 401);
+
+  const lastAdminAgain = await admin(`/api/admin/accounts/${S.adminId}`, { method: 'DELETE' });
+  assert.equal(lastAdminAgain.status, 400);
+  assert.equal(lastAdminAgain.json.error.type, 'last_admin');
+  assert.ok(gw.store.getAccount(S.adminId));
+
+  // Alice 是普通账户，拥有多段对话、消息、设备以及作为前管理员时生成的邀请码。
+  const alice = gw.store.getAccount(S.accountA);
+  assert.equal(alice.role, 'user');
+  const relogin = await login('Alice', 'AliceResetPass999', 'Alice 删除前登录');
+  assert.equal(relogin.status, 200, relogin.text);
+  const aliceToken = relogin.json.token;
+  const convIds = gw.store.listConversations(S.accountA).map((c) => c.id);
+  const messagesBefore = Number(gw.store.db.prepare('SELECT COUNT(*) AS n FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.account_id = ?').get(S.accountA).n);
+  const ownedInvites = gw.store.db.prepare('SELECT code FROM invitations WHERE created_by_account_id = ?').all(S.accountA).map((r) => r.code);
+  assert.ok(convIds.length >= 2);
+  assert.ok(messagesBefore >= 2);
+  assert.ok(ownedInvites.length >= 1);
+  assert.equal(gw.store.getInvitation(S.inviteMachine).used_by_account_id, S.accountA);
+
+  const deleted = await admin(`/api/admin/accounts/${S.accountA}`, { method: 'DELETE' });
+  assert.equal(deleted.status, 200, deleted.text);
+  assert.equal(deleted.json.deletedAccount.username, 'Alice');
+  assert.equal(deleted.json.deletedAccount.role, 'user');
+  assert.equal(deleted.json.counts.conversations, convIds.length);
+  assert.equal(deleted.json.counts.messages, messagesBefore);
+  assert.ok(deleted.json.counts.devices >= 1 && deleted.json.counts.activeDevices >= 1);
+  assert.ok(deleted.json.counts.unusedInvitations >= 1, '该账户生成且未使用的邀请码应被删除');
+  assert.ok(deleted.json.counts.invitationReferences >= 1, '已被该账户使用的历史邀请应保留但抹去关联');
+  assert.equal(gw.store.getAccount(S.accountA), null);
+  assert.equal((await phone('/api/me', aliceToken)).status, 401);
+  assert.equal((await login('Alice', 'AliceResetPass999')).status, 401);
+  for (const id of convIds) {
+    assert.equal(gw.store.getConversation(id), null);
+    assert.equal(Number(gw.store.db.prepare('SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ?').get(id).n), 0);
+  }
+  assert.equal(Number(gw.store.db.prepare('SELECT COUNT(*) AS n FROM devices WHERE account_id = ?').get(S.accountA).n), 0);
+  assert.equal(gw.store.db.prepare('SELECT COUNT(*) AS n FROM invitations WHERE created_by_account_id = ?').get(S.accountA).n, 0);
+  for (const code of ownedInvites) assert.equal(gw.store.getInvitation(code), null, '未使用邀请码必须失效并删除');
+  const historical = gw.store.getInvitation(S.inviteMachine);
+  assert.ok(historical, '已被使用的邀请历史保留');
+  assert.equal(historical.used_by_account_id, null, '历史邀请不再指向已删账户');
+  assert.equal(historical.created_by_type, 'desktop');
+  assert.equal((await phone('/api/account/accounts/' + S.accountA, S.tokenAdminNew, { method: 'DELETE' })).status, 404, '重复删除返回 404');
+  assert.equal((await admin('/api/admin/accounts/not_exists', { method: 'DELETE' })).status, 404);
+  const finalAccounts = (await admin('/api/admin/accounts')).json.accounts;
+  assert.equal(finalAccounts.length, 1);
+  assert.equal(finalAccounts[0].username, '山主');
+  assert.equal(finalAccounts[0].role, 'admin');
+  assert.equal((await phone('/api/me', S.tokenAdminNew)).status, 200);
+});

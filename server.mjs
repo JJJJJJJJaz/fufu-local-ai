@@ -455,6 +455,37 @@ export function createGateway(options = {}) {
       return sendJson(res, 200, { ok: true });
     }
 
+    // 手机端管理员管理账户：可查看账户列表；只能删除普通账户，绝不能删除任何管理员账户。
+    if (pathname === '/api/account/accounts' && method === 'GET') {
+      const session = authSession(req);
+      if (session.account.role !== 'admin') throw new HttpError(403, 'admin_required', '只有管理员账户可以查看账户列表。');
+      const accounts = store.listAccounts().map((row) => ({
+        ...publicAccount(row),
+        activeDeviceCount: Number(row.active_device_count),
+        deviceCount: Number(row.device_count),
+        conversationCount: Number(row.conversation_count),
+        totalTokens: Number(row.total_tokens)
+      }));
+      return sendJson(res, 200, { accounts, currentAccountId: session.account.id, canDeleteAdmins: false });
+    }
+    m = /^\/api\/account\/accounts\/([A-Za-z0-9_]+)$/.exec(pathname);
+    if (m && method === 'DELETE') {
+      const session = authSession(req);
+      if (session.account.role !== 'admin') throw new HttpError(403, 'admin_required', '只有管理员账户可以管理账户。');
+      const target = store.getAccount(m[1]);
+      if (!target) throw new HttpError(404, 'account_not_found', '账户不存在或已被删除。');
+      // 产品安全规则：手机端管理员只能删除普通账户；管理员账户只允许电脑端管理密钥删除。
+      if (target.role === 'admin') throw new HttpError(403, 'admin_delete_desktop_only', '管理员账户只能由电脑端删除；手机端管理员不能删除管理员账户（包括自己）。');
+      const removed = store.deleteAccount(target.id);
+      if (!removed) throw new HttpError(404, 'account_not_found', '账户不存在或已被删除。');
+      store.addEvent({
+        deviceId: session.device.id, type: 'account.deleted', level: 'warn',
+        message: `手机端管理员「${session.account.username}」删除了普通账户「${removed.account.username}」及其设备、对话与私有数据`,
+        data: { deletedBy: 'mobile-admin', actorAccountId: session.account.id, deletedAccountRole: 'user', counts: removed.counts }
+      });
+      return sendJson(res, 200, { ok: true, deletedAccount: { id: removed.account.id, username: removed.account.username, role: removed.account.role }, counts: removed.counts });
+    }
+
     if (pathname === '/api/conversations' && method === 'GET') {
       const session = authSession(req);
       const conversations = store.listConversations(session.account.id).map(publicConversation);
@@ -910,6 +941,23 @@ export function createGateway(options = {}) {
         try { store.db.exec('ROLLBACK'); } catch { /* ignore */ }
         throw err;
       }
+    }
+    if (m && method === 'DELETE') {
+      // 只有电脑控制台（本机回环 + 独立管理密钥）可删除管理员账户；仍必须至少保留一名可用管理员。
+      const existing = store.getAccount(m[1]);
+      if (!existing) throw new HttpError(404, 'account_not_found', '账户不存在或已被删除。');
+      if (existing.role === 'admin' && existing.disabled_at === null && store.countActiveAdmins(existing.id) === 0) {
+        throw new HttpError(400, 'last_admin', '不能删除最后一个可用的管理员账户。');
+      }
+      const removed = store.deleteAccount(existing.id);
+      if (!removed) throw new HttpError(404, 'account_not_found', '账户不存在或已被删除。');
+      const c = removed.counts;
+      store.addEvent({
+        type: 'account.deleted', level: 'warn',
+        message: `电脑端永久删除了账户「${removed.account.username}」（${existing.role === 'admin' ? '管理员' : '普通账户'}）及其 ${c.devices} 台设备、${c.conversations} 段对话、${c.messages} 条消息`,
+        data: { deletedBy: 'desktop', deletedAccountRole: existing.role, counts: c }
+      });
+      return sendJson(res, 200, { ok: true, deletedAccount: { id: removed.account.id, username: removed.account.username, role: removed.account.role }, counts: c });
     }
 
     if (pathname === '/api/admin/devices' && method === 'GET') {

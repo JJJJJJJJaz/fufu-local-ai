@@ -433,6 +433,7 @@ function devicesHtml() {
   const invitations = state.invitations;
   const activeDevices = devices.filter((d) => d.revokedAt === null).length;
   const activeInvites = invitations.filter((i) => i.active).length;
+  const activeAdmins = accounts.filter((a) => a.role === 'admin' && a.disabledAt === null).length;
   return `<div class="page-fade">
     <div class="accounts-layout">
       <div class="account-stack">
@@ -454,18 +455,24 @@ function devicesHtml() {
         </section>
 
         <section class="card accounts-card">
-          <div class="panel-head"><h3>账户<span class="count-badge">${accounts.length}</span></h3><span class="sub">电脑端可设置和修改管理员账户</span></div>
+          <div class="panel-head"><h3>账户<span class="count-badge">${accounts.length}</span></h3><span class="sub">电脑端可设置角色、重置密码或永久删除账户</span></div>
           <div class="account-list">
-            ${accounts.map((a) => `<div class="account-row">
+            ${accounts.map((a) => {
+              const lastAdmin = a.role === 'admin' && a.disabledAt === null && activeAdmins <= 1;
+              return `<div class="account-row">
               <span class="account-avatar">${esc([...(a.username || '近')][0].toUpperCase())}</span>
               <div class="account-main">
                 <div class="account-name-line"><strong>${esc(a.username)}</strong><span class="badge ${a.role === 'admin' ? 'default' : ''}">${a.role === 'admin' ? '管理员' : '普通账户'}</span></div>
                 <div class="account-meta">创建于 ${fmtDateTime(a.createdAt)} · 最近登录 ${fmtAgo(a.lastLoginAt)} · ${fmtNum(a.activeDeviceCount)} 台在线设备 · ${fmtNum(a.conversationCount)} 段对话</div>
               </div>
-              <button class="btn ghost small" type="button" data-action="edit-account" data-id="${esc(a.id)}">${ICON.edit}编辑账户</button>
-            </div>`).join('')}
+              <div class="account-actions">
+                <button class="btn ghost small" type="button" data-action="edit-account" data-id="${esc(a.id)}">${ICON.edit}编辑</button>
+                <button class="btn danger-ghost small" type="button" data-action="delete-account" data-id="${esc(a.id)}" ${lastAdmin ? 'disabled title="至少保留一名可用管理员"' : 'title="永久删除账户及其数据"'}>${ICON.trash}删除</button>
+              </div>
+            </div>`;
+            }).join('')}
           </div>
-          <div class="note-box spaced-sm">管理员可以在手机端生成邀请码；普通账户不能提权。修改管理员用户名/密码或调整角色后立即生效；重置密码会让该账户所有手机登录失效。</div>
+          <div class="note-box spaced-sm">管理员可以在手机端生成邀请码，但手机端管理员只能删除普通账户，不能删除任何管理员；<b>只有电脑端可以删除管理员账户</b>，且系统始终至少保留一名可用管理员。删除账户不可撤销，请先确认重要对话已导出。</div>
         </section>
       </div>
 
@@ -949,6 +956,48 @@ function openAccountModal(id) {
   setTimeout(() => $('af-username')?.focus(), 30);
 }
 
+function openDeleteAccountModal(id) {
+  const a = state.accounts.find((x) => x.id === id);
+  if (!a) return;
+  const activeAdmins = state.accounts.filter((x) => x.role === 'admin' && x.disabledAt === null).length;
+  if (a.role === 'admin' && a.disabledAt === null && activeAdmins <= 1) {
+    toast('不能删除最后一个可用的管理员账户');
+    return;
+  }
+  state.modal = { type: 'delete-account', id: a.id };
+  const roleLabel = a.role === 'admin' ? '管理员' : '普通账户';
+  els.modalRoot.innerHTML = `<div class="modal-backdrop" data-modal-backdrop>
+    <div class="modal delete-account-modal" role="dialog" aria-modal="true" aria-labelledby="deleteAccountTitle">
+      <div class="modal-head">
+        <div><p class="modal-kicker danger-kicker">IRREVERSIBLE · DELETE ACCOUNT</p><h2 id="deleteAccountTitle">永久删除账户？</h2></div>
+        <button class="icon-btn modal-close" type="button" data-action="close-modal" aria-label="关闭">${ICON.x}</button>
+      </div>
+      <form id="deleteAccountConfirmForm" autocomplete="off">
+        <div class="modal-body">
+          <div class="delete-account-target">
+            <span class="account-avatar danger-avatar">${esc([...(a.username || '近')][0].toUpperCase())}</span>
+            <div><strong>${esc(a.username)}</strong><span><span class="badge ${a.role === 'admin' ? 'default' : ''}">${roleLabel}</span> · ${fmtNum(a.activeDeviceCount)} 台在线设备 · ${fmtNum(a.conversationCount)} 段对话</span></div>
+          </div>
+          <div class="delete-warning-box">
+            <strong>${ICON.warn}此操作不可撤销，将立即永久删除该账户及以下数据：</strong>
+            <ul class="delete-impact-list">
+              <li><b>${fmtNum(a.deviceCount)}</b> 条设备会话记录（含 ${fmtNum(a.activeDeviceCount)} 台在线）——全部手机立即退出，旧令牌和密码无法再登录</li>
+              <li><b>${fmtNum(a.conversationCount)}</b> 段对话与其中的全部原始消息、思考过程、部分回答、摘要、标题与用量</li>
+              <li><b>${fmtNum(a.totalTokens)}</b> tokens 用量统计及该账户的设备/对话私有日志</li>
+              <li>该账户生成但尚未使用的邀请码；已被使用的邀请历史会保留，但不再显示或关联该账户</li>
+            </ul>
+            <p>其他账户的对话、设备与模型配置不受影响。${a.role === 'admin' ? '<b>管理员账户只能由电脑端执行删除。</b>' : ''}</p>
+          </div>
+          <div class="field"><label for="deleteAccountConfirmInput">请输入用户名 <strong class="danger-username">${esc(a.username)}</strong> 以确认永久删除</label><input id="deleteAccountConfirmInput" name="confirmUsername" type="text" maxlength="24" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入上方完整用户名"></div>
+          <div class="form-error" data-modal-error hidden></div>
+        </div>
+        <div class="modal-foot"><span class="foot-note">建议先在「对话记录」导出 JSON 备份；删除后无法从芙芙恢复。</span><div class="foot-actions"><button class="btn ghost" type="button" data-action="close-modal">取消</button><button class="btn danger" type="submit">${ICON.trash}永久删除账户</button></div></div>
+      </form>
+    </div>
+  </div>`;
+  setTimeout(() => $('deleteAccountConfirmInput')?.focus(), 30);
+}
+
 async function revokeDevice(id, btn) {
   try {
     await api(`/api/admin/devices/${encodeURIComponent(id)}`, { method: 'DELETE' });
@@ -1121,6 +1170,7 @@ async function handleViewClick(e) {
     if (action === 'copy-invite') { toast(await copyText(actionEl.dataset.code || '') ? '邀请码已复制，发给对方即可注册' : '复制失败'); return; }
     if (action === 'revoke-invite') return armButton(actionEl, '再点一次撤销', () => revokeAdminInvitation(actionEl.dataset.code));
     if (action === 'edit-account') return openAccountModal(id);
+    if (action === 'delete-account') return openDeleteAccountModal(id);
     if (action === 'copy-text') {
       toast(await copyText(actionEl.dataset.text || '') ? '已复制到剪贴板' : '复制失败');
       return;
@@ -1156,6 +1206,26 @@ function showModalError(message) {
 }
 
 async function handleModalSubmit(e) {
+  if (e.target.id === 'deleteAccountConfirmForm') {
+    e.preventDefault();
+    const a = state.accounts.find((x) => x.id === state.modal?.id);
+    if (!a) { closeModal(); return; }
+    const typed = String(new FormData(e.target).get('confirmUsername') || '').trim();
+    if (typed !== a.username) { showModalError('输入的用户名不匹配，请完整输入目标账户的用户名后再确认。'); return; }
+    const btn = e.target.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api(`/api/admin/accounts/${encodeURIComponent(a.id)}`, { method: 'DELETE' });
+      closeModal();
+      const c = res.counts || {};
+      toast(`已永久删除账户「${a.username}」及 ${fmtNum(c.devices ?? a.deviceCount)} 条设备记录、${fmtNum(c.conversations ?? a.conversationCount)} 段对话、${fmtNum(c.messages || 0)} 条消息`);
+      await refreshData();
+    } catch (err) {
+      showModalError(err?.message || '删除账户失败，未改动任何账户数据。');
+      if (btn) btn.disabled = false;
+    }
+    return;
+  }
   if (e.target.id === 'accountForm') {
     e.preventDefault();
     const f = new FormData(e.target);

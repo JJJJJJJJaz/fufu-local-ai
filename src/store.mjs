@@ -252,6 +252,59 @@ export class Store {
     return this.getAccount(id);
   }
 
+  /**
+   * 永久删除账户及其私有数据（事务原子执行，不做软删除）。
+   * - 该账户全部设备令牌立即消失，不能再通过旧 Bearer 访问；
+   * - 该账户的对话、消息（含摘要/思考/部分回答）随外键级联删除；
+   * - 该账户未使用的邀请码直接删除，已使用邀请码保留历史但抹去该账户关联；
+   * - 与该账户设备/对话/accountId 关联的旧日志一并清除，仅保留调用方之后写入的脱敏删除审计。
+   * 是否会删除最后一个管理员、手机管理员是否越权等策略由 API 层在调用前判定。
+   */
+  deleteAccount(accountId) {
+    const account = this.getAccount(accountId);
+    if (!account) return null;
+    const one = (sql, ...params) => this.db.prepare(sql).get(...params);
+    const counts = {
+      devices: Number(one('SELECT COUNT(*) AS n FROM devices WHERE account_id = ?', accountId).n),
+      activeDevices: Number(one('SELECT COUNT(*) AS n FROM devices WHERE account_id = ? AND revoked_at IS NULL', accountId).n),
+      conversations: Number(one('SELECT COUNT(*) AS n FROM conversations WHERE account_id = ?', accountId).n),
+      messages: Number(one('SELECT COUNT(*) AS n FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.account_id = ?', accountId).n)
+    };
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const tiedDevices = 'SELECT id FROM devices WHERE account_id = ?';
+      const tiedConversations = 'SELECT id FROM conversations WHERE account_id = ?';
+      const eventKey = `%"accountId":"${accountId}"%`;
+      const inviteKey = `%"createdByAccountId":"${accountId}"%`;
+      const eventsDeleted = this.db.prepare(`
+        DELETE FROM events WHERE
+          device_id IN (${tiedDevices}) OR conversation_id IN (${tiedConversations}) OR
+          (data_json IS NOT NULL AND (data_json LIKE ? OR data_json LIKE ?))
+      `).run(accountId, accountId, eventKey, inviteKey).changes;
+      const removedInvites = this.db.prepare('DELETE FROM invitations WHERE created_by_account_id = ? AND used_by_account_id IS NULL').run(accountId).changes;
+      const scrubbedCreator = this.db.prepare("UPDATE invitations SET created_by_account_id = NULL, created_by_name = '已删除账户' WHERE created_by_account_id = ?").run(accountId).changes;
+      const scrubbedUser = this.db.prepare('UPDATE invitations SET used_by_account_id = NULL WHERE used_by_account_id = ?').run(accountId).changes;
+      this.db.prepare(`DELETE FROM pair_codes WHERE used_by IN (${tiedDevices})`).run(accountId);
+      const deletedDevices = this.db.prepare('DELETE FROM devices WHERE account_id = ?').run(accountId).changes;
+      const deletedAccounts = this.db.prepare('DELETE FROM accounts WHERE id = ?').run(accountId).changes;
+      if (deletedAccounts !== 1) throw new Error('account_delete_failed');
+      this.db.exec('COMMIT');
+      return {
+        account,
+        counts: {
+          ...counts,
+          devices: Number(deletedDevices),
+          events: Number(eventsDeleted),
+          unusedInvitations: Number(removedInvites),
+          invitationReferences: Number(scrubbedCreator + scrubbedUser)
+        }
+      };
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
   createInvitation({ code, now, ttlMs, createdByType, createdByAccountId = null, createdByName = '', machineId = '' }) {
     this.db.prepare(`INSERT INTO invitations (code, created_at, expires_at, created_by_type, created_by_account_id, created_by_name, machine_id)
       VALUES (?, ?, ?, ?, ?, ?, ?)`).run(code, now, now + ttlMs, createdByType, createdByAccountId, String(createdByName || '').slice(0, 80), machineId);

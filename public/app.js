@@ -34,6 +34,8 @@ const state = {
   invitations: [],
   lastInvitation: null,
   inviteLoading: false,
+  managedAccounts: [],
+  managedAccountsLoading: false,
   nearBottom: true,
   booted: false
 };
@@ -44,8 +46,8 @@ for (const id of [
   'offlineView', 'offlineRetry', 'offlineUnpair',
   'appShell', 'serverName', 'statusPill', 'statusText', 'menuBtn', 'newBtn', 'chat', 'welcome', 'greeting', 'suggestions', 'messages',
   'statsStrip', 'statCtx', 'statCache', 'statTotal', 'modelChip', 'modelChipName', 'privacyNote', 'composerForm', 'input', 'sendBtn',
-  'drawerOverlay', 'drawer', 'drawerClose', 'drawerNewBtn', 'historyList', 'drawerAvatar', 'drawerUsername', 'drawerAccountMeta', 'drawerInviteBtn',
-  'sheetOverlay', 'statsSheet', 'modelSheet', 'modelList', 'settingsSheet', 'themePicker', 'inviteSheet', 'inviteTtl', 'inviteCreateBtn', 'inviteLatest', 'inviteList',
+  'drawerOverlay', 'drawer', 'drawerClose', 'drawerNewBtn', 'historyList', 'drawerAvatar', 'drawerUsername', 'drawerAccountMeta', 'drawerInviteBtn', 'manageAccountsBtn',
+  'sheetOverlay', 'statsSheet', 'modelSheet', 'modelList', 'settingsSheet', 'themePicker', 'inviteSheet', 'inviteTtl', 'inviteCreateBtn', 'inviteLatest', 'inviteList', 'accountsSheet', 'accountsList',
   'ctxRing', 'ctxPercent', 'ctxUsed', 'ctxLimit', 'ctxBarFill', 'ctxHint', 'sTotal', 'sPrompt', 'sCompletion', 'sCache', 'sCacheNote', 'sTtft', 'sSpeed', 'statsSource',
   'settingsAccount', 'settingsRole', 'settingsDevice', 'settingsServer', 'settingsModels', 'settingsStatus', 'refreshModelsBtn', 'clearCacheBtn', 'unpairBtn', 'settingsVersion',
   'changePasswordBtn', 'passwordForm', 'currentPassword', 'newPassword', 'confirmPassword', 'passwordError', 'savePasswordBtn', 'cancelPasswordBtn',
@@ -317,6 +319,7 @@ function renderChrome() {
     els.drawerAccountMeta.textContent = `${state.account?.isAdmin ? '管理员' : '普通账户'} · ${state.device?.name || '当前设备'}`;
     els.drawerAvatar.textContent = [...(state.account?.username || '近')][0].toUpperCase();
     els.drawerInviteBtn.hidden = !state.account?.isAdmin;
+    if (els.manageAccountsBtn) els.manageAccountsBtn.hidden = !state.account?.isAdmin;
   }
   renderModelChip();
 }
@@ -1076,20 +1079,21 @@ function openSheet(name) {
   closeDrawer();
   state.activeSheet = name;
   els.sheetOverlay.hidden = false;
-  for (const s of [els.statsSheet, els.modelSheet, els.settingsSheet, els.aboutSheet, els.inviteSheet]) s.hidden = true;
-  const map = { stats: els.statsSheet, model: els.modelSheet, settings: els.settingsSheet, about: els.aboutSheet, invite: els.inviteSheet };
+  for (const s of [els.statsSheet, els.modelSheet, els.settingsSheet, els.aboutSheet, els.inviteSheet, els.accountsSheet]) s.hidden = true;
+  const map = { stats: els.statsSheet, model: els.modelSheet, settings: els.settingsSheet, about: els.aboutSheet, invite: els.inviteSheet, accounts: els.accountsSheet };
   if (map[name]) map[name].hidden = false;
   if (name === 'stats') renderStatsSheet();
   if (name === 'model') renderModelList();
   if (name === 'settings') renderThemePicker();
   if (name === 'about') renderAbout();
   if (name === 'invite') { state.lastInvitation = null; loadInvitations(); }
+  if (name === 'accounts') loadManagedAccounts();
 }
 function closeSheet() {
   if (!state.activeSheet) { els.sheetOverlay.hidden = true; return; }
   state.activeSheet = null;
   els.sheetOverlay.hidden = true;
-  for (const s of [els.statsSheet, els.modelSheet, els.settingsSheet, els.aboutSheet, els.inviteSheet]) s.hidden = true;
+  for (const s of [els.statsSheet, els.modelSheet, els.settingsSheet, els.aboutSheet, els.inviteSheet, els.accountsSheet]) s.hidden = true;
 }
 function renderAbout() {
   const version = state.server?.version || VERSION;
@@ -1162,6 +1166,58 @@ async function revokeInvitation(code) {
     renderInvitationList();
     showToast('邀请码已撤销');
   } catch (err) { showToast(err?.message || '撤销邀请码失败'); }
+}
+function renderManagedAccounts() {
+  if (!els.accountsList) return;
+  if (state.managedAccountsLoading && !state.managedAccounts.length) { els.accountsList.innerHTML = '<div class="invite-empty">正在读取账户…</div>'; return; }
+  if (!state.managedAccounts.length) { els.accountsList.innerHTML = '<div class="invite-empty">还没有其他可管理的账户。</div>'; return; }
+  els.accountsList.innerHTML = state.managedAccounts.map((a) => {
+    const admin = a.role === 'admin';
+    const self = a.id === state.account?.id;
+    const role = admin ? (self ? '管理员 · 当前账户' : '管理员') : '普通账户';
+    const action = admin
+      ? '<span class="managed-account-lock">仅电脑端可删</span>'
+      : `<button class="manage-delete-btn" type="button" data-delete-account="${escapeHtml(a.id)}" aria-label="永久删除普通账户 ${escapeHtml(a.username)}">删除</button>`;
+    return `<div class="managed-account ${admin ? 'is-admin' : ''}" data-managed-account="${escapeHtml(a.id)}">
+      <div class="managed-account-head">
+        <span class="managed-account-avatar" aria-hidden="true">${escapeHtml([...(a.username || '芙')][0].toUpperCase())}</span>
+        <div class="managed-account-copy"><strong>${escapeHtml(a.username)}</strong><span class="managed-role ${admin ? 'admin' : ''}">${role}</span></div>
+        ${action}
+      </div>
+      <div class="managed-account-meta">${Number(a.activeDeviceCount) || 0} 台在线设备 · ${Number(a.conversationCount) || 0} 段对话 · ${Number(a.totalTokens) || 0} tokens</div>
+    </div>`;
+  }).join('');
+}
+async function loadManagedAccounts() {
+  if (!state.account?.isAdmin) { showToast('只有管理员账户可以管理账户'); closeSheet(); return; }
+  state.managedAccountsLoading = true;
+  if (state.activeSheet === 'accounts') renderManagedAccounts();
+  try {
+    const data = await api('/api/account/accounts');
+    state.managedAccounts = data.accounts || [];
+  } catch (err) {
+    if (['auth_failed', 'auth_required'].includes(err?.code)) { authLost(); return; }
+    showToast(err?.message || '读取账户列表失败');
+  } finally {
+    state.managedAccountsLoading = false;
+    if (state.activeSheet === 'accounts') renderManagedAccounts();
+  }
+}
+async function deleteManagedAccount(id, btn) {
+  const target = state.managedAccounts.find((a) => a.id === id);
+  if (!target) return;
+  if (target.role === 'admin') { showToast('管理员账户只能由电脑端删除'); return; }
+  if (btn) { btn.disabled = true; btn.textContent = '正在删除…'; }
+  try {
+    const data = await api(`/api/account/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    state.managedAccounts = state.managedAccounts.filter((a) => a.id !== id);
+    renderManagedAccounts();
+    showToast(`已永久删除普通账户「${data.deletedAccount.username}」及其设备、对话和私有数据`);
+  } catch (err) {
+    if (['auth_failed', 'auth_required'].includes(err?.code)) { authLost(); return; }
+    showToast(err?.message || '删除账户失败，未改动任何数据');
+    renderManagedAccounts();
+  }
 }
 function confirmButton(btn, label, action) {
   if (btn.dataset.armed === '1') {
@@ -1291,6 +1347,7 @@ function bindEvents() {
   els.newBtn.addEventListener('click', startNewChat);
   els.drawerNewBtn.addEventListener('click', startNewChat);
   els.drawerInviteBtn.addEventListener('click', () => openSheet('invite'));
+  els.manageAccountsBtn.addEventListener('click', () => openSheet('accounts'));
   els.aboutBtn.addEventListener('click', () => openSheet('about'));
   els.statusPill.addEventListener('click', () => openSheet('settings'));
   els.modelChip.addEventListener('click', () => openSheet('model'));
@@ -1303,6 +1360,15 @@ function bindEvents() {
     if (copy) { showToast(await copyText(copy.dataset.copyInvite) ? '邀请码已复制，发给对方即可注册' : '复制失败，请手动选择邀请码'); return; }
     const revoke = e.target.closest('[data-revoke-invite]');
     if (revoke) confirmButton(revoke, '再点一次确认撤销', () => { const code = revoke.dataset.revokeInvite; resetConfirm(revoke); revokeInvitation(code); });
+  });
+  els.accountsSheet.addEventListener('click', (e) => {
+    const remove = e.target.closest('[data-delete-account]');
+    if (!remove) return;
+    confirmButton(remove, '再点一次永久删除', () => {
+      const id = remove.dataset.deleteAccount;
+      resetConfirm(remove);
+      deleteManagedAccount(id, remove);
+    });
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { closeSheet(); closeDrawer(); }
