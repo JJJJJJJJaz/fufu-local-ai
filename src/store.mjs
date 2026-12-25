@@ -1,0 +1,589 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { hashPassword, DEFAULT_ADMIN_USERNAME, DEFAULT_ADMIN_INITIAL_PASSWORD } from './account.mjs';
+
+function parseJson(value) {
+  if (!value) return null;
+  try { return JSON.parse(value); } catch { return null; }
+}
+
+export class Store {
+  constructor(dataDir) {
+    fs.mkdirSync(dataDir, { recursive: true });
+    this.file = path.join(dataDir, 'jinshan.db');
+    this.db = new DatabaseSync(this.file);
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS accounts (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL,
+        username_norm TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'user',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        last_login_at INTEGER,
+        password_changed_at INTEGER,
+        disabled_at INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS invitations (
+        code TEXT PRIMARY KEY,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        created_by_type TEXT NOT NULL,
+        created_by_account_id TEXT,
+        created_by_name TEXT NOT NULL DEFAULT '',
+        machine_id TEXT NOT NULL DEFAULT '',
+        used_at INTEGER,
+        used_by_account_id TEXT,
+        revoked_at INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS devices (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL,
+        last_seen_at INTEGER,
+        revoked_at INTEGER,
+        account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL
+      );
+      CREATE TABLE IF NOT EXISTS pair_codes (
+        code TEXT PRIMARY KEY,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        used_at INTEGER,
+        used_by TEXT
+      );
+      CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts INTEGER NOT NULL,
+        device_id TEXT,
+        conversation_id TEXT,
+        type TEXT NOT NULL,
+        level TEXT NOT NULL DEFAULT 'info',
+        message TEXT NOT NULL DEFAULT '',
+        data_json TEXT
+      );
+    `);
+
+    const tableNames = new Set(this.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((t) => t.name));
+    const hadConversations = tableNames.has('conversations');
+    let existing = hadConversations ? new Set(this.db.prepare('PRAGMA table_info(conversations)').all().map((c) => c.name)) : new Set();
+    const summaryMigrations = [
+      ['summary', "TEXT NOT NULL DEFAULT ''"],
+      ['summary_until_id', 'INTEGER NOT NULL DEFAULT 0'],
+      ['summary_updated_at', 'INTEGER'],
+      ['summary_tokens', 'INTEGER NOT NULL DEFAULT 0'],
+      ['compressed_count', 'INTEGER NOT NULL DEFAULT 0'],
+      ['compression_calls', 'INTEGER NOT NULL DEFAULT 0'],
+      ['compression_prompt_tokens', 'INTEGER NOT NULL DEFAULT 0'],
+      ['compression_completion_tokens', 'INTEGER NOT NULL DEFAULT 0'],
+      ['compression_total_tokens', 'INTEGER NOT NULL DEFAULT 0'],
+      ['compression_cached_tokens', 'INTEGER NOT NULL DEFAULT 0']
+    ];
+    // 先把自动压缩旧列补齐，后续账户化重建时可原样复制全部原始对话。
+    if (hadConversations) {
+      for (const [name, type] of summaryMigrations) {
+        if (!existing.has(name)) { this.db.exec(`ALTER TABLE conversations ADD COLUMN ${name} ${type}`); existing.add(name); }
+      }
+    }
+
+    const deviceCols = new Set(this.db.prepare('PRAGMA table_info(devices)').all().map((c) => c.name));
+    if (!deviceCols.has('account_id')) this.db.exec('ALTER TABLE devices ADD COLUMN account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL');
+    const inviteCols = new Set(this.db.prepare('PRAGMA table_info(invitations)').all().map((c) => c.name));
+    if (!inviteCols.has('machine_id')) this.db.exec("ALTER TABLE invitations ADD COLUMN machine_id TEXT NOT NULL DEFAULT ''");
+
+    // 默认管理员：仅在首次初始化（还没有任何账户）时按配置创建，密码只保存 scrypt 哈希。
+    const accountCount = Number(this.db.prepare('SELECT COUNT(*) AS n FROM accounts').get().n);
+    let defaultAdmin = this.db.prepare('SELECT * FROM accounts WHERE username_norm = ?').get(String(DEFAULT_ADMIN_USERNAME).toLowerCase()) || null;
+    if (accountCount === 0 && !defaultAdmin) {
+      const now = Date.now();
+      const adminId = `acct_${crypto.randomBytes(6).toString('hex')}`;
+      this.db.prepare(`INSERT INTO accounts (id, username, username_norm, password_hash, role, created_at, updated_at, password_changed_at)
+        VALUES (?, ?, ?, ?, 'admin', ?, ?, ?)`).run(adminId, DEFAULT_ADMIN_USERNAME, DEFAULT_ADMIN_USERNAME.toLowerCase(), hashPassword(DEFAULT_ADMIN_INITIAL_PASSWORD), now, now, now);
+      defaultAdmin = this.db.prepare('SELECT * FROM accounts WHERE id = ?').get(adminId);
+    }
+
+    if (!hadConversations) {
+      this.#createConversationsTable('conversations');
+    } else if (!existing.has('account_id')) {
+      // 旧库没有账户维度：历史设备与历史对话无损归属默认管理员，不删除任何原始消息。
+      // 同时把 device_id 改为可空 + ON DELETE SET NULL，使删除某台设备不再连带删除账户历史。
+      if (defaultAdmin) this.db.prepare('UPDATE devices SET account_id = ? WHERE account_id IS NULL').run(defaultAdmin.id);
+      const fallbackAccount = defaultAdmin?.id || null;
+      this.db.exec('PRAGMA foreign_keys = OFF');
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.#createConversationsTable('conversations_account_migration');
+        this.db.prepare(`
+          INSERT INTO conversations_account_migration (
+            id, account_id, device_id, title, model_id, created_at, updated_at, summary, summary_until_id, summary_updated_at, summary_tokens, compressed_count,
+            compression_calls, compression_prompt_tokens, compression_completion_tokens, compression_total_tokens, compression_cached_tokens
+          )
+          SELECT c.id, COALESCE(d.account_id, ?), c.device_id, c.title, c.model_id, c.created_at, c.updated_at, c.summary, c.summary_until_id, c.summary_updated_at, c.summary_tokens, c.compressed_count,
+            c.compression_calls, c.compression_prompt_tokens, c.compression_completion_tokens, c.compression_total_tokens, c.compression_cached_tokens
+          FROM conversations c LEFT JOIN devices d ON d.id = c.device_id
+        `).run(fallbackAccount);
+        this.db.exec('DROP TABLE conversations');
+        this.db.exec('ALTER TABLE conversations_account_migration RENAME TO conversations');
+        this.db.exec('COMMIT');
+      } catch (err) {
+        try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+        this.db.exec('PRAGMA foreign_keys = ON');
+        throw err;
+      }
+      this.db.exec('PRAGMA foreign_keys = ON');
+    }
+
+    if (defaultAdmin) {
+      this.db.prepare('UPDATE devices SET account_id = ? WHERE account_id IS NULL').run(defaultAdmin.id);
+      this.db.prepare('UPDATE conversations SET account_id = ? WHERE account_id IS NULL').run(defaultAdmin.id);
+    }
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL DEFAULT '',
+        reasoning TEXT NOT NULL DEFAULT '',
+        model_id TEXT,
+        created_at INTEGER NOT NULL,
+        elapsed_ms INTEGER,
+        ttft_ms INTEGER,
+        finish_reason TEXT,
+        aborted INTEGER NOT NULL DEFAULT 0,
+        error_code TEXT,
+        error_message TEXT,
+        prompt_tokens INTEGER,
+        completion_tokens INTEGER,
+        total_tokens INTEGER,
+        cached_tokens INTEGER,
+        reasoning_tokens INTEGER,
+        usage_json TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_conversations_account ON conversations(account_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_conversations_device ON conversations(device_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id, id);
+      CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts DESC);
+      CREATE INDEX IF NOT EXISTS idx_devices_account ON devices(account_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_invitations_created ON invitations(created_at DESC);
+    `);
+  }
+
+  #createConversationsTable(name) {
+    this.db.exec(`
+      CREATE TABLE ${name} (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        device_id TEXT REFERENCES devices(id) ON DELETE SET NULL,
+        title TEXT NOT NULL,
+        model_id TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        summary_until_id INTEGER NOT NULL DEFAULT 0,
+        summary_updated_at INTEGER,
+        summary_tokens INTEGER NOT NULL DEFAULT 0,
+        compressed_count INTEGER NOT NULL DEFAULT 0,
+        compression_calls INTEGER NOT NULL DEFAULT 0,
+        compression_prompt_tokens INTEGER NOT NULL DEFAULT 0,
+        compression_completion_tokens INTEGER NOT NULL DEFAULT 0,
+        compression_total_tokens INTEGER NOT NULL DEFAULT 0,
+        compression_cached_tokens INTEGER NOT NULL DEFAULT 0
+      )
+    `);
+  }
+
+  close() { this.db.close(); }
+
+  // ---------- accounts / invitations / sessions ----------
+  getDefaultAdmin() {
+    return this.db.prepare('SELECT * FROM accounts WHERE username_norm = ?').get(String(DEFAULT_ADMIN_USERNAME).toLowerCase()) || this.db.prepare("SELECT * FROM accounts WHERE role = 'admin' ORDER BY created_at LIMIT 1").get() || null;
+  }
+
+  getAccount(id) {
+    return this.db.prepare('SELECT * FROM accounts WHERE id = ?').get(id) || null;
+  }
+
+  getAccountByUsernameNorm(usernameNorm) {
+    return this.db.prepare('SELECT * FROM accounts WHERE username_norm = ?').get(String(usernameNorm || '').toLowerCase()) || null;
+  }
+
+  createAccount({ id, username, usernameNorm, passwordHash, role = 'user', now }) {
+    this.db.prepare(`INSERT INTO accounts (id, username, username_norm, password_hash, role, created_at, updated_at, password_changed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, username, String(usernameNorm || username).toLowerCase(), passwordHash, role, now, now, now);
+    return this.getAccount(id);
+  }
+
+  listAccounts() {
+    return this.db.prepare(`
+      SELECT a.*,
+        (SELECT COUNT(*) FROM devices d WHERE d.account_id = a.id AND d.revoked_at IS NULL) AS active_device_count,
+        (SELECT COUNT(*) FROM devices d WHERE d.account_id = a.id) AS device_count,
+        (SELECT COUNT(*) FROM conversations c WHERE c.account_id = a.id) AS conversation_count,
+        (SELECT COALESCE(SUM(m.total_tokens), 0) FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.account_id = a.id) AS total_tokens
+      FROM accounts a ORDER BY CASE WHEN a.role = 'admin' THEN 0 ELSE 1 END, a.created_at ASC
+    `).all();
+  }
+
+  countActiveAdmins(excludeId = '') {
+    return Number(this.db.prepare("SELECT COUNT(*) AS n FROM accounts WHERE role = 'admin' AND disabled_at IS NULL AND id <> ?").get(excludeId).n);
+  }
+
+  setAccountLastLogin(id, now) {
+    this.db.prepare('UPDATE accounts SET last_login_at = ?, updated_at = ? WHERE id = ?').run(now, now, id);
+  }
+
+  updateAccountPassword(id, passwordHash, now) {
+    const result = this.db.prepare('UPDATE accounts SET password_hash = ?, password_changed_at = ?, updated_at = ? WHERE id = ?').run(passwordHash, now, now, id);
+    return result.changes > 0;
+  }
+
+  updateAccountProfile(id, { username, usernameNorm, role, now }) {
+    const sets = [];
+    const params = [];
+    if (username !== undefined) { sets.push('username = ?', 'username_norm = ?'); params.push(username, String(usernameNorm || username).toLowerCase()); }
+    if (role !== undefined) { sets.push('role = ?'); params.push(role); }
+    if (!sets.length) return this.getAccount(id);
+    sets.push('updated_at = ?'); params.push(now ?? Date.now(), id);
+    this.db.prepare(`UPDATE accounts SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    return this.getAccount(id);
+  }
+
+  createInvitation({ code, now, ttlMs, createdByType, createdByAccountId = null, createdByName = '', machineId = '' }) {
+    this.db.prepare(`INSERT INTO invitations (code, created_at, expires_at, created_by_type, created_by_account_id, created_by_name, machine_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(code, now, now + ttlMs, createdByType, createdByAccountId, String(createdByName || '').slice(0, 80), machineId);
+    return this.getInvitation(code);
+  }
+
+  getInvitation(code) {
+    return this.db.prepare(`
+      SELECT i.*, a.username AS used_by_username FROM invitations i LEFT JOIN accounts a ON a.id = i.used_by_account_id WHERE i.code = ?
+    `).get(code) || null;
+  }
+
+  listInvitations(limit = 100) {
+    const n = Math.min(500, Math.max(1, Number(limit) || 100));
+    return this.db.prepare(`
+      SELECT i.*, a.username AS used_by_username FROM invitations i LEFT JOIN accounts a ON a.id = i.used_by_account_id ORDER BY i.created_at DESC LIMIT ?
+    `).all(n);
+  }
+
+  markInvitationUsed(code, accountId, now) {
+    const result = this.db.prepare('UPDATE invitations SET used_at = ?, used_by_account_id = ? WHERE code = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at >= ?').run(now, accountId, code, now);
+    return result.changes > 0;
+  }
+
+  revokeInvitation(code, now) {
+    const result = this.db.prepare('UPDATE invitations SET revoked_at = ? WHERE code = ? AND used_at IS NULL AND revoked_at IS NULL').run(now, code);
+    return result.changes > 0;
+  }
+
+  // ---------- pairing & devices ----------
+  createPairCode(code, now, ttlMs) {
+    this.db.prepare('DELETE FROM pair_codes WHERE expires_at < ? OR used_at IS NOT NULL').run(now - 60_000);
+    this.db.prepare('INSERT INTO pair_codes (code, created_at, expires_at) VALUES (?, ?, ?)').run(code, now, now + ttlMs);
+  }
+
+  invalidateOpenPairCodes(now) {
+    // 生成新二维码时让旧的未使用配对码立即失效，避免同时留下多张可用邀请。
+    this.db.prepare('UPDATE pair_codes SET expires_at = ? WHERE used_at IS NULL AND expires_at > ?').run(now - 1, now);
+  }
+
+  getPairCode(code) {
+    return this.db.prepare('SELECT * FROM pair_codes WHERE code = ?').get(code) || null;
+  }
+
+  markPairCodeUsed(code, deviceId, now) {
+    this.db.prepare('UPDATE pair_codes SET used_at = ?, used_by = ? WHERE code = ?').run(now, deviceId, code);
+  }
+
+  createDevice({ id, name, tokenHash, now, accountId = null }) {
+    this.db.prepare('INSERT INTO devices (id, name, token_hash, created_at, last_seen_at, account_id) VALUES (?, ?, ?, ?, ?, ?)').run(id, name, tokenHash, now, now, accountId);
+  }
+
+  getDeviceByTokenHash(hash) {
+    return this.db.prepare('SELECT * FROM devices WHERE token_hash = ? AND revoked_at IS NULL').get(hash) || null;
+  }
+
+  getSessionByTokenHash(hash) {
+    return this.db.prepare(`
+      SELECT d.id, d.name AS device_name, d.created_at AS device_created_at, d.last_seen_at AS device_last_seen_at,
+             a.id AS account_id, a.username AS account_username, a.role AS account_role, a.created_at AS account_created_at,
+             a.last_login_at AS account_last_login_at, a.disabled_at AS account_disabled_at
+      FROM devices d JOIN accounts a ON a.id = d.account_id
+      WHERE d.token_hash = ? AND d.revoked_at IS NULL AND a.disabled_at IS NULL
+    `).get(hash) || null;
+  }
+
+  getDevice(id) {
+    return this.db.prepare('SELECT * FROM devices WHERE id = ?').get(id) || null;
+  }
+
+  touchDevice(id, now) {
+    this.db.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?').run(now, id);
+  }
+
+  revokeDevice(id, now) {
+    const result = this.db.prepare('UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL').run(now, id);
+    return result.changes > 0;
+  }
+
+  revokeDevicesForAccount(accountId, now) {
+    return this.db.prepare('UPDATE devices SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL').run(now, accountId).changes;
+  }
+
+  /** 彻底删除设备的登录会话记录；对话与记忆归账户所有，不随设备删除。 */
+  deleteDevicePermanently(id) {
+    const device = this.getDevice(id);
+    if (!device) return null;
+    const preservedConversations = Number(this.db.prepare('SELECT COUNT(*) AS n FROM conversations WHERE device_id = ?').get(id).n);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('DELETE FROM devices WHERE id = ?').run(id);
+      this.db.prepare('UPDATE events SET device_id = NULL WHERE device_id = ?').run(id);
+      this.db.prepare('DELETE FROM pair_codes WHERE used_by = ?').run(id);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+    return { device, deletedConversations: 0, deletedMessages: 0, preservedConversations };
+  }
+
+  listDevices() {
+    return this.db.prepare(`
+      SELECT d.id, d.name, d.created_at, d.last_seen_at, d.revoked_at, d.account_id,
+             a.username AS account_username, a.role AS account_role,
+             (SELECT COUNT(*) FROM conversations c WHERE c.account_id = d.account_id) AS conversation_count,
+             (SELECT COALESCE(SUM(m.total_tokens), 0) FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.account_id = d.account_id) AS total_tokens
+      FROM devices d LEFT JOIN accounts a ON a.id = d.account_id ORDER BY d.created_at DESC
+    `).all();
+  }
+
+  // ---------- conversations ----------
+  createConversation({ id, accountId, deviceId = null, title, modelId, now }) {
+    this.db.prepare('INSERT INTO conversations (id, account_id, device_id, title, model_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, accountId, deviceId, title, modelId, now, now);
+    return this.getConversation(id);
+  }
+
+  getConversation(id) {
+    return this.db.prepare('SELECT * FROM conversations WHERE id = ?').get(id) || null;
+  }
+
+  getOwnedConversation(id, accountId) {
+    return this.db.prepare('SELECT * FROM conversations WHERE id = ? AND account_id = ?').get(id, accountId) || null;
+  }
+
+  updateConversation(id, patch, now) {
+    const sets = [];
+    const params = [];
+    if (patch.title !== undefined) { sets.push('title = ?'); params.push(patch.title); }
+    if (patch.modelId !== undefined) { sets.push('model_id = ?'); params.push(patch.modelId); }
+    if (now !== undefined) { sets.push('updated_at = ?'); params.push(now); }
+    if (!sets.length) return;
+    params.push(id);
+    this.db.prepare(`UPDATE conversations SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+  }
+
+  updateConversationSummary(id, { summary, untilId, summaryTokens, compressedDelta, usage = null, now }) {
+    this.db.prepare(`
+      UPDATE conversations SET
+        summary = ?, summary_until_id = ?, summary_updated_at = ?, summary_tokens = ?,
+        compressed_count = compressed_count + ?,
+        compression_calls = compression_calls + 1,
+        compression_prompt_tokens = compression_prompt_tokens + ?,
+        compression_completion_tokens = compression_completion_tokens + ?,
+        compression_total_tokens = compression_total_tokens + ?,
+        compression_cached_tokens = compression_cached_tokens + ?,
+        updated_at = ?
+      WHERE id = ?
+    `).run(
+      summary, untilId, now, summaryTokens, compressedDelta,
+      usage?.promptTokens ?? 0, usage?.completionTokens ?? 0, usage?.totalTokens ?? 0, usage?.cachedTokens ?? 0,
+      now, id
+    );
+  }
+
+  deleteConversation(id) {
+    const result = this.db.prepare('DELETE FROM conversations WHERE id = ?').run(id);
+    return result.changes > 0;
+  }
+
+  clearAllConversations() {
+    const count = Number(this.db.prepare('SELECT COUNT(*) AS n FROM conversations').get().n);
+    this.db.prepare('DELETE FROM conversations').run();
+    return count;
+  }
+
+  listConversations(accountId) {
+    return this.db.prepare(`
+      SELECT c.*,
+        (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count,
+        (SELECT COALESCE(SUM(m.total_tokens), 0) FROM messages m WHERE m.conversation_id = c.id) AS total_tokens,
+        (SELECT m.content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_preview
+      FROM conversations c WHERE c.account_id = ? ORDER BY c.updated_at DESC
+    `).all(accountId);
+  }
+
+  listAllConversations(query = '') {
+    const q = `%${String(query).replace(/[%_]/g, '')}%`;
+    return this.db.prepare(`
+      SELECT c.*, a.username AS account_username, d.name AS device_name, d.revoked_at AS device_revoked_at,
+        (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count,
+        (SELECT COALESCE(SUM(m.total_tokens), 0) FROM messages m WHERE m.conversation_id = c.id) AS total_tokens,
+        (SELECT COALESCE(SUM(m.cached_tokens), 0) FROM messages m WHERE m.conversation_id = c.id) AS cached_tokens,
+        (SELECT m.content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_preview
+      FROM conversations c LEFT JOIN devices d ON d.id = c.device_id LEFT JOIN accounts a ON a.id = c.account_id
+      WHERE (? = '' OR c.title LIKE ? OR d.name LIKE ? OR a.username LIKE ? OR EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.content LIKE ?))
+      ORDER BY c.updated_at DESC LIMIT 300
+    `).all(query, q, q, q, q);
+  }
+
+  // ---------- messages ----------
+  addMessage({ conversationId, role, content = '', reasoning = '', modelId = null, now, elapsedMs = null, ttftMs = null, finishReason = null, aborted = false, errorCode = null, errorMessage = null, usage = null }) {
+    const result = this.db.prepare(`
+      INSERT INTO messages (conversation_id, role, content, reasoning, model_id, created_at, elapsed_ms, ttft_ms, finish_reason, aborted, error_code, error_message,
+        prompt_tokens, completion_tokens, total_tokens, cached_tokens, reasoning_tokens, usage_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      conversationId, role, content, reasoning, modelId, now, elapsedMs, ttftMs, finishReason, aborted ? 1 : 0, errorCode, errorMessage,
+      usage?.promptTokens ?? null, usage?.completionTokens ?? null, usage?.totalTokens ?? null, usage?.cachedTokens ?? null, usage?.reasoningTokens ?? null,
+      usage ? JSON.stringify(usage) : null
+    );
+    return Number(result.lastInsertRowid);
+  }
+
+  getMessage(id) {
+    return this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) || null;
+  }
+
+  getMessages(conversationId) {
+    return this.db.prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY id ASC').all(conversationId);
+  }
+
+  getMessagesAfter(conversationId, afterId = 0) {
+    return this.db.prepare('SELECT * FROM messages WHERE conversation_id = ? AND id > ? ORDER BY id ASC').all(conversationId, Number(afterId) || 0);
+  }
+
+  getLastMessage(conversationId) {
+    return this.db.prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1').get(conversationId) || null;
+  }
+
+  deleteMessage(id) {
+    this.db.prepare('DELETE FROM messages WHERE id = ?').run(id);
+  }
+
+  // ---------- events / analytics ----------
+  addEvent({ ts = Date.now(), deviceId = null, conversationId = null, type, level = 'info', message = '', data = null }) {
+    this.db.prepare('INSERT INTO events (ts, device_id, conversation_id, type, level, message, data_json) VALUES (?, ?, ?, ?, ?, ?, ?)').run(ts, deviceId, conversationId, type, level, String(message).slice(0, 2000), data ? JSON.stringify(data) : null);
+  }
+
+  listEvents(limit = 200) {
+    const n = Math.min(1000, Math.max(1, Number(limit) || 200));
+    return this.db.prepare(`
+      SELECT e.*, d.name AS device_name FROM events e LEFT JOIN devices d ON d.id = e.device_id ORDER BY e.id DESC LIMIT ?
+    `).all(n);
+  }
+
+  deleteEvent(id) {
+    const result = this.db.prepare('DELETE FROM events WHERE id = ?').run(Number(id));
+    return result.changes > 0;
+  }
+
+  clearEvents() {
+    const count = Number(this.db.prepare('SELECT COUNT(*) AS n FROM events').get().n);
+    this.db.prepare('DELETE FROM events').run();
+    return count;
+  }
+
+  getOverview() {
+    const one = (sql, ...params) => this.db.prepare(sql).get(...params);
+    const accounts = one('SELECT COUNT(*) AS n FROM accounts').n;
+    const devices = one('SELECT COUNT(*) AS n FROM devices WHERE revoked_at IS NULL').n;
+    const revoked = one('SELECT COUNT(*) AS n FROM devices WHERE revoked_at IS NOT NULL').n;
+    const conversations = one('SELECT COUNT(*) AS n FROM conversations').n;
+    const messages = one("SELECT COUNT(*) AS n FROM messages WHERE role = 'user'").n;
+    const usage = one(`
+      SELECT COUNT(*) AS replies, COALESCE(SUM(prompt_tokens),0) AS prompt, COALESCE(SUM(completion_tokens),0) AS completion,
+             COALESCE(SUM(total_tokens),0) AS total, COALESCE(SUM(cached_tokens),0) AS cached,
+             COALESCE(SUM(reasoning_tokens),0) AS reasoning,
+             COALESCE(AVG(CASE WHEN elapsed_ms > 0 THEN elapsed_ms END),0) AS avg_ms,
+             COALESCE(AVG(CASE WHEN ttft_ms IS NOT NULL THEN ttft_ms END),0) AS avg_ttft
+      FROM messages WHERE role = 'assistant' AND error_code IS NULL AND prompt_tokens IS NOT NULL
+    `);
+    const last = one("SELECT ts FROM events ORDER BY id DESC LIMIT 1");
+    return { accounts, devices, revoked, conversations, messages, usage, lastActivityAt: last?.ts || null };
+  }
+
+  exportAll() {
+    const accounts = this.db.prepare('SELECT id, username, role, created_at, updated_at, last_login_at, disabled_at FROM accounts ORDER BY created_at').all();
+    const devices = this.db.prepare('SELECT id, name, account_id, created_at, last_seen_at, revoked_at FROM devices ORDER BY created_at').all();
+    const conversations = this.db.prepare('SELECT * FROM conversations ORDER BY updated_at DESC').all();
+    const messages = this.db.prepare('SELECT id, conversation_id, role, content, reasoning, model_id, created_at, elapsed_ms, ttft_ms, finish_reason, aborted, error_code, error_message, prompt_tokens, completion_tokens, total_tokens, cached_tokens, reasoning_tokens, usage_json FROM messages ORDER BY id').all();
+    const events = this.db.prepare('SELECT * FROM events ORDER BY id').all();
+    return { exportedAt: new Date().toISOString(), accounts, devices, conversations, messages, events };
+  }
+}
+
+export function publicMessage(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    conversationId: row.conversation_id,
+    role: row.role,
+    content: row.content || '',
+    reasoning: row.reasoning || '',
+    modelId: row.model_id || null,
+    createdAt: row.created_at,
+    elapsedMs: row.elapsed_ms,
+    ttftMs: row.ttft_ms,
+    finishReason: row.finish_reason,
+    aborted: !!row.aborted,
+    errorCode: row.error_code || null,
+    errorMessage: row.error_message || null,
+    usage: parseJson(row.usage_json)
+  };
+}
+
+export function publicConversation(row) {
+  if (!row) return null;
+  const compression = {
+    calls: Number(row.compression_calls || 0),
+    promptTokens: Number(row.compression_prompt_tokens || 0),
+    completionTokens: Number(row.compression_completion_tokens || 0),
+    totalTokens: Number(row.compression_total_tokens || 0),
+    cachedTokens: Number(row.compression_cached_tokens || 0)
+  };
+  const memory = row.summary ? {
+    summary: row.summary,
+    untilId: Number(row.summary_until_id || 0),
+    updatedAt: row.summary_updated_at || null,
+    tokens: Number(row.summary_tokens || 0),
+    compressedCount: Number(row.compressed_count || 0),
+    compression
+  } : {
+    summary: '',
+    untilId: 0,
+    updatedAt: null,
+    tokens: 0,
+    compressedCount: Number(row.compressed_count || 0),
+    compression
+  };
+  return {
+    id: row.id,
+    accountId: row.account_id || null,
+    deviceId: row.device_id,
+    title: row.title,
+    modelId: row.model_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    messageCount: row.message_count !== undefined ? Number(row.message_count) : undefined,
+    totalTokens: row.total_tokens !== undefined ? Number(row.total_tokens) : undefined,
+    cachedTokens: row.cached_tokens !== undefined ? Number(row.cached_tokens) : undefined,
+    lastPreview: row.last_preview || '',
+    memory
+  };
+}

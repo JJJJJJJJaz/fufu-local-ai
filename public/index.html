@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+  <meta name="theme-color" content="#f3eee4">
+  <meta name="description" content="芙芙 · 只属于你的本地 AI 手机聊天入口">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="芙芙">
+  <title>芙芙 · 本地 AI</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <!-- 启动占位 -->
+  <div id="bootScreen" class="boot-screen">
+    <div class="boot-mark" aria-hidden="true">
+      <svg viewBox="0 0 64 64"><circle cx="38" cy="23" r="11"/><path d="M8 50 25 26l11 15 7-8 13 17Z"/></svg>
+    </div>
+    <p class="boot-name">芙芙</p>
+    <p class="boot-hint">正在唤醒你的本地 AI…</p>
+  </div>
+
+  <!-- 账户登录 / 注册 -->
+  <section id="authView" class="gate auth-gate" hidden>
+    <div class="gate-card auth-card">
+      <div class="gate-brand">
+        <span class="seal" aria-hidden="true">
+          <svg viewBox="0 0 64 64"><circle cx="39" cy="22" r="11"/><path d="M7 51 25 25l11 16 7-9 14 19Z"/></svg>
+        </span>
+        <span class="gate-kicker">YOUR PRIVATE ACCOUNT</span>
+      </div>
+      <h1 id="authTitle">登录芙芙</h1>
+      <p id="authLead" class="gate-lead">登录账户后，会自动绑定这台设备，并同步该账户在电脑上的全部聊天记录。</p>
+      <div class="auth-tabs" role="tablist" aria-label="登录或注册">
+        <button id="authTabLogin" class="auth-tab active" type="button" role="tab" aria-selected="true">登录</button>
+        <button id="authTabRegister" class="auth-tab" type="button" role="tab" aria-selected="false">用邀请码注册</button>
+      </div>
+      <form id="authForm" class="pair-form auth-form" autocomplete="off">
+        <label for="authUsername">用户名</label>
+        <input id="authUsername" name="username" type="text" maxlength="24" autocapitalize="none" autocomplete="username" spellcheck="false" placeholder="输入用户名">
+        <label for="authPassword">密码</label>
+        <input id="authPassword" name="password" type="password" maxlength="72" autocomplete="current-password" placeholder="输入登录密码">
+        <div id="authRegisterFields" class="auth-register-fields" hidden>
+          <label for="authPasswordConfirm">确认密码</label>
+          <input id="authPasswordConfirm" name="passwordConfirm" type="password" maxlength="72" autocomplete="new-password" placeholder="再次输入密码（至少 8 位）">
+          <label for="authInvite">邀请码 <em>仅本机有效，一次性使用</em></label>
+          <input id="authInvite" name="inviteCode" type="text" inputmode="text" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="16" placeholder="XXXX-XXXX-XXXX">
+          <p class="auth-hint">邀请码只能由电脑端或手机端管理员账户在本机生成，不能跨电脑使用。</p>
+        </div>
+        <label for="authDeviceName">给这台设备起个名字</label>
+        <input id="authDeviceName" name="deviceName" type="text" maxlength="40" autocomplete="off" placeholder="我的手机浏览器">
+        <p id="authError" class="form-error" role="alert" hidden></p>
+        <button id="authSubmit" class="primary-button" type="submit">登录并同步记录</button>
+      </form>
+      <div class="gate-foot">
+        <span class="lock-dot"></span>
+        <p>网页即可使用，无需安装 App。未登录不能聊天或查看账户记录；密码与邀请码都只提交给你的电脑。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 电脑离线 -->
+  <section id="offlineView" class="gate offline-gate" hidden>
+    <div class="gate-card offline-card">
+      <div class="sleep-art" aria-hidden="true">
+        <div class="sleep-moon"></div>
+        <svg viewBox="0 0 260 110"><path class="sleep-m1" d="M0 92 48 52l30 24 36-44 42 50 30-26 40 36 34-22v40H0Z"/><path class="sleep-m2" d="M0 108 52 82l34 16 38-30 46 32 36-16 54 24Z"/></svg>
+      </div>
+      <p class="gate-kicker">CANNOT REACH YOUR PC</p>
+      <h1>电脑还在休息</h1>
+      <p class="gate-lead">无法连接电脑，请启动电脑端及其 AI 配置。</p>
+      <ul class="offline-checklist">
+        <li>电脑已经开机，并且没有休眠</li>
+        <li>电脑端「芙芙」软件与本地模型 / API 已启动</li>
+        <li>手机上的 Tailscale 已开启并连接到你的网络</li>
+      </ul>
+      <button id="offlineRetry" class="primary-button" type="button">重新连接</button>
+      <button id="offlineUnpair" class="text-button" type="button">退出当前账户登录</button>
+    </div>
+  </section>
+
+  <!-- 主应用 -->
+  <div id="appShell" class="app-shell" hidden>
+    <header class="topbar">
+      <button id="menuBtn" class="icon-button" type="button" aria-label="打开对话记录">
+        <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+      </button>
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 48 48"><circle cx="29" cy="16" r="7.5"/><path d="M5 38 18 20l8 11 6-7 11 14Z"/></svg>
+        </span>
+        <div class="brand-text">
+          <span class="brand-name">芙芙</span>
+          <span class="brand-sub" id="serverName">本地 AI</span>
+        </div>
+      </div>
+      <button id="statusPill" class="status-pill" type="button" data-state="connecting" aria-label="连接状态，点击打开设置">
+        <span class="status-dot"></span>
+        <span id="statusText">连接中</span>
+      </button>
+      <button id="newBtn" class="icon-button new-button" type="button" aria-label="新对话">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+    </header>
+
+    <main id="chat" class="chat" aria-live="polite">
+      <section id="welcome" class="welcome" aria-label="欢迎">
+        <div class="hero-art" aria-hidden="true">
+          <svg viewBox="0 0 260 140">
+            <defs>
+              <linearGradient id="sunGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#f1a26f"/>
+                <stop offset="1" stop-color="#c95732"/>
+              </linearGradient>
+            </defs>
+            <circle class="orbit orbit-a" cx="130" cy="68" r="58"/>
+            <circle class="orbit orbit-b" cx="130" cy="68" r="78"/>
+            <circle class="hero-sun" cx="130" cy="61" r="35" fill="url(#sunGrad)"/>
+            <path class="hero-mountain back" d="M0 136 56 82l34 28 44-55 47 58 30-29 49 43v13Z"/>
+            <path class="hero-mountain mid" d="M0 139 44 111l38 16 44-41 36 33 42-24 56 35v9Z"/>
+            <path class="hero-mountain front" d="M0 140 38 125l48 11 45-23 44 21 39-12 46 16v2Z"/>
+            <circle class="hero-star s1" cx="48" cy="36" r="2"/>
+            <circle class="hero-star s2" cx="216" cy="42" r="1.6"/>
+            <circle class="hero-star s3" cx="190" cy="22" r="1.2"/>
+          </svg>
+        </div>
+        <p class="welcome-kicker"><span></span>PRIVATE · LOCAL · YOURS<span></span></p>
+        <h1 id="greeting" class="welcome-title">晚上好，<br><em>今天想聊点什么？</em></h1>
+        <p class="welcome-lead">芙芙住在你的电脑里。问题从手机出发，思考和记录都留在你手里。</p>
+        <div id="suggestions" class="suggestions">
+          <button class="suggestion" type="button" data-prompt="你好，先介绍一下你自己吧。">
+            <span class="suggestion-icon icon-clay">
+              <svg viewBox="0 0 24 24"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1m-8.6 8.6-2.1 2.1"/><circle cx="12" cy="12" r="3.2"/></svg>
+            </span>
+            <span class="suggestion-copy"><strong>认识一下芙芙</strong><small>它和云端 AI 有什么不同</small></span>
+            <svg class="suggestion-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+          </button>
+          <button class="suggestion" type="button" data-prompt="请用提问的方式帮我把一个想法理清：\n">
+            <span class="suggestion-icon icon-moss">
+              <svg viewBox="0 0 24 24"><path d="M9 18h6m-5 3h4M12 3a6 6 0 0 0-4 10.5c.7.6 1 1.3 1 2.5h6c0-1.2.3-1.9 1-2.5A6 6 0 0 0 12 3Z"/></svg>
+            </span>
+            <span class="suggestion-copy"><strong>理清一个想法</strong><small>把模糊的念头问清楚</small></span>
+            <svg class="suggestion-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+          </button>
+          <button class="suggestion" type="button" data-prompt="请帮我润色下面这段话，让它更自然、清晰，并告诉我你改了哪些地方：\n">
+            <span class="suggestion-icon icon-gold">
+              <svg viewBox="0 0 24 24"><path d="m4 20 4.5-1 10-10-3.5-3.5-10 10L4 20Zm10-13 3.5 3.5M14 5.5 16 3.5l3.5 3.5-2 2"/></svg>
+            </span>
+            <span class="suggestion-copy"><strong>润色一段文字</strong><small>让表达更自然、有分寸</small></span>
+            <svg class="suggestion-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+          </button>
+          <button class="suggestion" type="button" data-prompt="请用简单的语言解释一个概念，并举一个生活中的例子：\n">
+            <span class="suggestion-icon icon-ink">
+              <svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H19v15.5H6.5A2.5 2.5 0 0 0 4 21V5.5Zm0 0V21m5-13h6m-6 4h4"/></svg>
+            </span>
+            <span class="suggestion-copy"><strong>解释一个概念</strong><small>用生活里的例子讲明白</small></span>
+            <svg class="suggestion-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+          </button>
+        </div>
+      </section>
+      <div id="messages" class="messages" hidden></div>
+    </main>
+
+    <div class="dock">
+      <button id="statsStrip" class="stats-strip" type="button" hidden aria-label="查看上下文与 token 统计">
+        <span class="stat-inline stat-ctx"><span class="stat-label">上下文</span><span id="statCtx" class="stat-value">—</span></span>
+        <span class="stat-sep"></span>
+        <span class="stat-inline"><span class="stat-label">缓存命中</span><span id="statCache" class="stat-value">—</span></span>
+        <span class="stat-sep"></span>
+        <span class="stat-inline"><span class="stat-label">累计</span><span id="statTotal" class="stat-value">—</span></span>
+        <svg class="stats-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+      </button>
+      <div class="model-row">
+        <button id="modelChip" class="model-chip" type="button" aria-label="切换模型">
+          <span class="model-live-dot"></span>
+          <span id="modelChipName">正在读取模型…</span>
+          <svg viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg>
+        </button>
+        <span id="privacyNote" class="privacy-note">
+          <svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.4 2.8 8.4 7 10 4.2-1.6 7-5.6 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg>
+          只在你的电脑上生成
+        </span>
+      </div>
+      <form id="composerForm" class="composer" autocomplete="off">
+        <textarea id="input" rows="1" placeholder="给芙芙发消息…" aria-label="输入消息" enterkeyhint="send"></textarea>
+        <button id="sendBtn" class="send-button" type="submit" aria-label="发送消息" disabled>
+          <svg class="send-icon" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
+          <svg class="stop-icon" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2.4"/></svg>
+        </button>
+      </form>
+      <p class="composer-hint">本地模型也会犯错，请核对重要信息</p>
+    </div>
+  </div>
+
+  <!-- 遮罩与抽屉 -->
+  <div id="drawerOverlay" class="overlay" hidden></div>
+  <aside id="drawer" class="drawer" aria-hidden="true" aria-label="对话记录">
+    <div class="drawer-head">
+      <div>
+        <p class="drawer-kicker">CONVERSATIONS</p>
+        <h2>对话记录</h2>
+      </div>
+      <button id="drawerClose" class="icon-button" type="button" aria-label="关闭对话记录">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <button id="drawerNewBtn" class="drawer-new" type="button">
+      <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      开启一段新对话
+    </button>
+    <div id="historyList" class="history-list"></div>
+    <div class="drawer-account">
+      <span id="drawerAvatar" class="drawer-avatar" aria-hidden="true">近</span>
+      <div class="drawer-account-copy"><strong id="drawerUsername">—</strong><small id="drawerAccountMeta">—</small></div>
+      <button id="drawerInviteBtn" class="drawer-invite-btn" type="button" hidden>邀请码</button>
+    </div>
+    <div class="drawer-links">
+      <button id="aboutBtn" class="drawer-link" type="button">
+        <span class="drawer-link-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><path d="M12 11v5.2m0-8.4v.2"/></svg></span>
+        <span class="drawer-link-copy"><strong>关于芙芙</strong><small>版本、隐私与开源说明</small></span>
+        <svg class="drawer-link-arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+      </button>
+    </div>
+    <div class="drawer-foot">
+      <span class="drawer-foot-dot"></span>
+      记录保存在你的电脑上，手机保留少量缓存
+    </div>
+  </aside>
+
+  <!-- 底部弹出层：统计 -->
+  <div id="sheetOverlay" class="overlay sheet-overlay" hidden></div>
+  <section id="statsSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="statsTitle" hidden>
+    <div class="sheet-grip"></div>
+    <div class="sheet-head">
+      <div><p class="sheet-kicker">CONTEXT &amp; USAGE</p><h2 id="statsTitle">上下文与用量</h2></div>
+      <button class="icon-button sheet-close" type="button" data-close-sheet aria-label="关闭">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="ctx-hero">
+      <div class="ctx-ring" id="ctxRing">
+        <div class="ctx-ring-inner"><strong id="ctxPercent">0%</strong><span>上下文已用</span></div>
+      </div>
+      <div class="ctx-summary">
+        <span class="ctx-label">当前上下文</span>
+        <p><strong id="ctxUsed">0</strong><span id="ctxLimit"> / 0 tokens</span></p>
+        <div class="ctx-bar"><span id="ctxBarFill"></span></div>
+        <small id="ctxHint">发送第一条消息后开始统计</small>
+      </div>
+    </div>
+    <div class="stat-grid">
+      <div class="stat-card"><span>本对话累计</span><strong id="sTotal">0</strong><small>tokens（含重复历史）</small></div>
+      <div class="stat-card"><span>最近一轮输入</span><strong id="sPrompt">—</strong><small>prompt tokens</small></div>
+      <div class="stat-card"><span>最近一轮输出</span><strong id="sCompletion">—</strong><small>completion tokens</small></div>
+      <div class="stat-card accent"><span>缓存命中</span><strong id="sCache">—</strong><small id="sCacheNote">最近一轮输入中的缓存 token</small></div>
+      <div class="stat-card"><span>首字延迟</span><strong id="sTtft">—</strong><small>从发送到第一个 token</small></div>
+      <div class="stat-card"><span>生成速度</span><strong id="sSpeed">—</strong><small>约 tokens / 秒</small></div>
+    </div>
+    <div id="memoryStats" class="memory-stats" hidden></div>
+    <p id="statsSource" class="stats-source">用量数据来自模型服务返回；未返回时会标注为估算。</p>
+  </section>
+
+  <!-- 底部弹出层：模型 -->
+  <section id="modelSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="modelTitle" hidden>
+    <div class="sheet-grip"></div>
+    <div class="sheet-head">
+      <div><p class="sheet-kicker">MODELS ON YOUR PC</p><h2 id="modelTitle">选择模型</h2></div>
+      <button class="icon-button sheet-close" type="button" data-close-sheet aria-label="关闭">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <p class="sheet-lead">下面这些模型由你的电脑端控制台开放给手机使用。</p>
+    <div id="modelList" class="model-list"></div>
+  </section>
+
+  <!-- 底部弹出层：设置 -->
+  <section id="settingsSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" hidden>
+    <div class="sheet-grip"></div>
+    <div class="sheet-head">
+      <div><p class="sheet-kicker">PREFERENCES</p><h2 id="settingsTitle">设置</h2></div>
+      <button class="icon-button sheet-close" type="button" data-close-sheet aria-label="关闭">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="settings-group">
+      <h3>外观</h3>
+      <div class="theme-picker" id="themePicker" role="group" aria-label="主题外观">
+        <button type="button" data-theme-choice="auto">跟随系统</button>
+        <button type="button" data-theme-choice="light">浅色</button>
+        <button type="button" data-theme-choice="dark">深色</button>
+      </div>
+    </div>
+    <div class="settings-group">
+      <h3>账户与设备</h3>
+      <div class="info-rows">
+        <div><span>登录账户</span><strong id="settingsAccount">—</strong></div>
+        <div><span>账户角色</span><strong id="settingsRole">—</strong></div>
+        <div><span>手机名称</span><strong id="settingsDevice">—</strong></div>
+        <div><span>电脑主机</span><strong id="settingsServer">—</strong></div>
+        <div><span>可用模型</span><strong id="settingsModels">—</strong></div>
+        <div><span>连接状态</span><strong id="settingsStatus">—</strong></div>
+      </div>
+    </div>
+    <div class="settings-group">
+      <h3>账户安全</h3>
+      <p class="settings-note">修改登录密码后请牢记；电脑端也可以重置账户密码并让旧登录失效。</p>
+      <div class="settings-actions">
+        <button id="changePasswordBtn" class="secondary-button" type="button">修改登录密码</button>
+      </div>
+      <form id="passwordForm" class="password-form" autocomplete="off" hidden>
+        <label for="currentPassword">当前密码</label>
+        <input id="currentPassword" type="password" maxlength="72" autocomplete="current-password">
+        <label for="newPassword">新密码（至少 8 位）</label>
+        <input id="newPassword" type="password" maxlength="72" autocomplete="new-password">
+        <label for="confirmPassword">确认新密码</label>
+        <input id="confirmPassword" type="password" maxlength="72" autocomplete="new-password">
+        <p id="passwordError" class="form-error" hidden></p>
+        <div class="settings-actions"><button id="savePasswordBtn" class="secondary-button" type="submit">保存新密码</button><button id="cancelPasswordBtn" class="text-button" type="button">取消</button></div>
+      </form>
+    </div>
+    <div class="settings-group">
+      <h3>本机缓存</h3>
+      <p class="settings-note">历史对话的权威副本保存在电脑里，手机只保留最近查看的缓存。清除缓存不会删除电脑端日志。</p>
+      <div class="settings-actions">
+        <button id="refreshModelsBtn" class="secondary-button" type="button">刷新模型列表</button>
+        <button id="clearCacheBtn" class="secondary-button" type="button">清除手机缓存</button>
+      </div>
+      <button id="unpairBtn" class="danger-button" type="button">退出当前账户</button>
+    </div>
+    <p class="settings-version">芙芙 · 本地 AI 随身版 <span id="settingsVersion">v0.1.0</span></p>
+  </section>
+
+  <!-- 底部弹出层：管理员邀请码 -->
+  <section id="inviteSheet" class="sheet invite-sheet" role="dialog" aria-modal="true" aria-labelledby="inviteTitle" hidden>
+    <div class="sheet-grip"></div>
+    <div class="sheet-head">
+      <div><p class="sheet-kicker">INVITE · THIS PC ONLY</p><h2 id="inviteTitle">本机邀请码</h2></div>
+      <button class="icon-button sheet-close" type="button" data-close-sheet aria-label="关闭">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <p class="sheet-lead">只有管理员账户和电脑端可以生成。每个邀请码都与这台电脑绑定，在别的电脑上不能用于注册；注册成功后立即失效。</p>
+    <div class="invite-create-row">
+      <select id="inviteTtl" aria-label="邀请码有效期">
+        <option value="60">1 小时内有效</option>
+        <option value="1440" selected>24 小时内有效</option>
+        <option value="10080">7 天内有效</option>
+      </select>
+      <button id="inviteCreateBtn" class="primary-button" type="button">生成新邀请码</button>
+    </div>
+    <div id="inviteLatest" class="invite-latest" hidden></div>
+    <div id="inviteList" class="invite-list"><div class="invite-empty">正在读取邀请码…</div></div>
+  </section>
+
+  <!-- 底部弹出层：关于 -->
+  <section id="aboutSheet" class="sheet about-sheet" role="dialog" aria-modal="true" aria-labelledby="aboutTitle" hidden>
+    <div class="sheet-grip"></div>
+    <div class="sheet-head">
+      <div><p class="sheet-kicker">ABOUT FUFU</p><h2 id="aboutTitle">关于芙芙</h2></div>
+      <button class="icon-button sheet-close" type="button" data-close-sheet aria-label="关闭">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="about-hero">
+      <span class="about-mark" aria-hidden="true">
+        <svg viewBox="0 0 64 64"><circle cx="39" cy="22" r="11"/><path d="M7 51 25 25l11 16 7-9 14 19Z"/></svg>
+      </span>
+      <div class="about-hero-copy">
+        <div class="about-name">芙芙 <span id="aboutVersion" class="about-version">v0.1.0</span></div>
+        <p>把电脑上的本地 AI，装进口袋。</p>
+      </div>
+    </div>
+    <p class="about-lead">芙芙是一套私人 AI 的网页聊天入口：手机浏览器只负责显示与输入，账户、设备归属、模型推理、密钥和完整对话记录都留在你自己的电脑上。</p>
+    <div class="about-facts">
+      <div class="about-fact"><span class="about-fact-label">当前版本</span><strong id="aboutVersionDetail">0.1.0</strong></div>
+      <div class="about-fact"><span class="about-fact-label">运行方式</span><strong>电脑本机网关 + Tailscale Funnel</strong></div>
+      <div class="about-fact"><span class="about-fact-label">手机端形态</span><strong>浏览器网页 · PWA 安装可选</strong></div>
+    </div>
+    <div class="about-section">
+      <h3>你的对话在哪里</h3>
+      <p>对话原文保存在电脑端 SQLite 中并按账户归属，手机登录后可以同步该账户的全部历史记录。模型 API Key 只保存在电脑上并用 Windows DPAPI 加密落盘，不会下发到手机。密码只保存安全哈希，登录与聊天记录都通过账户会话校验。</p>
+    </div>
+    <div class="about-section">
+      <h3>上下文自动压缩</h3>
+      <p>聊得久了，较早的对话会被自动整理成一份“记忆摘要”，最近几轮保留原文继续发给模型。原始消息不会删除，你仍可以在手机上回看，也能在电脑控制台查看归档内容。</p>
+    </div>
+    <div class="about-section">
+      <h3>开源与致谢</h3>
+      <p>项目随附 <strong>qrcode-generator</strong>（MIT License，© Kazuhiko Arase，历史打包代码保留）。Tailscale 是独立第三方服务；芙芙是独立项目，不代表或隶属于任何模型或聊天软件品牌。</p>
+    </div>
+    <p class="about-foot">芙芙 · 本地优先 · 你的问题，由你自己的电脑回答。</p>
+  </section>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+    <span id="toastText"></span>
+    <button id="toastAction" type="button" hidden></button>
+  </div>
+
+  <noscript>芙芙需要启用 JavaScript 才能使用。</noscript>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

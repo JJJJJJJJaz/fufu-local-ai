@@ -1,0 +1,20 @@
+{
+  "name": "fufu-local-ai",
+  "version": "0.1.0",
+  "private": false,
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "description": "芙芙 · JAZ 的公开源代码非商业项目：自托管本地 AI 网页聊天网关",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node tests/accounts.test.mjs && node tests/relay.test.mjs && node tests/memory.test.mjs && node tests/dpapi.test.mjs",
+    "test:accounts": "node tests/accounts.test.mjs",
+    "test:relay": "node tests/relay.test.mjs",
+    "test:memory": "node tests/memory.test.mjs",
+    "test:dpapi": "node tests/dpapi.test.mjs",
+    "test:browser": "node tests/browser-check.mjs"
+  }
+}

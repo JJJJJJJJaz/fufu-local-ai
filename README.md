@@ -1,0 +1,237 @@
+# 芙芙 · Fufu v0.1.0
+
+> 一套可自托管的本地 AI 网页聊天网关：电脑端负责模型、账户、密钥与记录；手机端用浏览器登录即可聊天。
+
+芙芙由 **Node.js 单机网关 + 手机网页应用 + 电脑端控制台** 组成。它不绑定任何特定模型、账号或公网域名：你可以接入本机 OpenAI 兼容服务，也可以添加第三方 API；需要远程访问时可通过 Tailscale Funnel 发布 HTTPS 入口，手机无需安装 VPN。
+
+> 这个目录是公开源代码的通用发行版，不包含任何真实用户数据、API Key、私钥、域名或维护者的本机配置。运行时数据全部生成在本地 `data/`（默认被 `.gitignore` 忽略）。版权归 GitHub 账号 **JJJJJJJJaz** 所有；公开源代码附带非商业与修改审批限制，详见 [LICENSE](LICENSE)。
+
+## 功能
+
+### 账户、邀请码与同步
+
+- 手机端直接用浏览器访问，不强制原生 App；PWA「添加到主屏幕」为可选增强。
+- **登录门槛**：未登录只能看到登录/注册页与静态资源，不能聊天、查看历史或读取账户数据。
+- **用户名 + 密码注册/登录**：密码使用 Node scrypt + 随机盐，只保存哈希；登录会话为随机 Bearer 令牌，服务端只保存 SHA-256 哈希。
+- **邀请码注册**：新账户必须提供一次性本机邀请码；电脑控制台或手机端管理员账户可生成、复制、撤销邀请码。
+  - 12 位随机码，默认 24 小时有效，可选 1 小时 / 24 小时 / 7 天；成功注册即失效。
+  - 每个邀请码与生成它的电脑实例绑定（由当前系统 MachineGuid 派生标识），复制到另一台电脑实例不能使用。
+- **默认管理员**：首次初始化创建用户名 `admin`、初始密码 `admin123456`，角色为管理员。部署者可在**首次启动前**通过 `JINSHAN_DEFAULT_ADMIN_USERNAME` / `JINSHAN_DEFAULT_ADMIN_PASSWORD` 修改初始值；请登录后立即修改密码。
+- **设备归属账户**：注册或登录会把当前设备绑定到账户；同一账户支持多台设备，可在电脑端单独撤销或删除设备登录记录。
+- **完整历史同步**：登录后按账户拉取所有对话并同步完整消息；同一账户在其他设备登录可看到此前全部聊天；不同账户严格隔离。
+- **电脑端管理**：可查看账户/角色/设备/对话数；修改任意账户用户名、重置密码（撤销该账户全部旧会话）、设置/取消管理员；始终至少保留一名管理员。
+
+### 聊天与模型
+
+- 本机或第三方 OpenAI 兼容 `/chat/completions` 流式适配，支持 reasoning/thinking 字段折叠显示。
+- SSE 流式回答、停止生成并保存部分内容、重新生成、模型切换。
+- 安全 Markdown 渲染（原文转义防 XSS）、代码高亮块一键复制。
+- 逐轮 token / 缓存命中 / 首字延迟 / 生成速度统计；缺失 usage 时回退字符估算并明确标记。
+- **上下文自动压缩**：达到阈值时由当前模型把较早对话整理为结构化记忆摘要，最近若干原文继续发送；再次触发时滚动合并旧摘要；失败自动回退为只保留最近原文；原始消息永不删除。
+  - 默认开启，阈值 `0.65`，保留最近约 `12288` tokens（至少最近 4 条消息），摘要上限 `2048` tokens。
+  - 每轮 `max_tokens` 按剩余上下文动态收紧，为输出与安全余量留空间。
+  - 手机/电脑端均可查看记忆摘要与压缩用量；摘要默认超时 360 秒，适合较长本地推理。
+
+### 电脑端控制台
+
+- 仅本机 Host（`127.0.0.1` / `localhost` / `[::1]`）可访问，并需独立管理密钥；手机账户令牌不能解锁控制台。
+- 总览、账户与设备、模型、对话记录、使用日志、设置与连接、关于。
+- 账户与本机邀请码：生成/复制/撤销邀请码，编辑账户、重置密码、调整管理员角色。
+- 模型管理：添加/编辑/删除/启用/测试连接、上下文窗口与最大输出、采样参数、自动压缩参数、密钥状态（永不回显已保存明文）。
+- 对话记录：按账户、设备名、标题或正文搜索；查看完整思考、回答、错误/中止标记、逐轮用量、记忆摘要归档与压缩消耗。
+- 数据管理：清理单段/全部对话；删除单条/全部日志；撤销/删除设备。**删除设备只移除登录记录，不删除账户历史。**
+- **导出 JSON**：导出对话记录、消息正文、账户归属、压缩摘要/用量、设备（不含令牌）、日志；不包含模型密钥、密码哈希、登录令牌/哈希或任何邀请码。
+- 设置：主机名称、手机访问地址；Tailscale 检测；**一键开启/关闭 Funnel**（执行后即时探测与写日志），同时保留手动命令复制。
+- **首次使用声明**：手机网页与电脑控制台在首次打开时都会弹窗说明这是作者公开源代码的免费项目，并给出官方 GitHub 仓库地址；提醒付费用户凭付款/聊天截图向商家申请退款，若商家拒绝，可通过 GitHub 联系作者并以侵权名义追究商家责任。声明同时列明版权、禁止商业开发盈利、核心源代码修改须事先批准。用户点击“我已阅读并了解”后才会在本浏览器记住已读；代码中不得移除、隐藏或绕过该声明。
+
+### 安全与本地保护
+
+- Windows **DPAPI（CurrentUser）** 加密落盘：模型 API Key 存于 `config.json` 的 `apiKeyEnc`；控制台管理密钥存于 `admin-token.txt`。旧版明文在本机启动时自动迁移。
+- 明文密钥只在服务进程内存及 PowerShell 子进程 stdin 中短暂使用，状态接口只返回「是否已配置」。
+- 导出不包含任何密钥或凭证；手机端不接收模型密钥。
+- 手机端历史缓存仅存浏览器 `localStorage`，按账户 ID 隔离；退出/登录失效会清除当前账户缓存。权威副本在电脑 SQLite。
+- 登录、注册有限速；配对/邀请码不能跨电脑实例复用。
+- **边界**：DPAPI 只能由同一台电脑、同一 Windows 用户解密；复制 data 到另一台电脑或换 Windows 账户后，需要重新填写模型 Key，控制台管理密钥需重新生成。SQLite 中聊天原文、日志与 scrypt 密码哈希未做数据库级整体加密；请为 Windows 账户设置登录密码并保护 `data/`。Windows-only（DPAPI 与启动器基于 PowerShell 5.1+）。
+
+## 界面预览
+
+公开仓库不附带任何带有维护者本机路径的截图。运行浏览器端到端测试可自动生成整套预览截图到 `tests/.tmp/screenshots`，或在前一步设置 `JINSHAN_SCREENSHOTS_DIR` 指定输出目录（测试仅使用模拟上游与演示数据）。
+
+## 技术栈
+
+- Node.js **≥ 22.5**（使用内置 `node:sqlite`，无第三方 npm 运行时依赖）
+- 原生 ESM、`node:http`、`node:crypto`（scrypt）、`fetch` 流式适配
+- Windows 10/11：PowerShell 5.1、Windows DPAPI；Chrome/Edge 可选（独立控制台窗口）
+- 前端：原生 HTML/CSS/ES Modules、Service Worker 离线外壳、本地化 `qrcode-generator`（MIT，历史打包保留）
+- Tailscale Funnel 可选：仅把本机 8787 端口发布为 HTTPS 入口
+
+## 目录结构
+
+```text
+v0.1.0/
+├─ 启动芙芙.cmd              Windows 双击入口（调用 start.ps1）
+├─ start.ps1                 启动器：启动隐藏服务、DPAPI 解密管理密钥并打开控制台窗口
+├─ server.mjs                单机网关入口（API、静态文件、SSE 通道）
+├─ package.json
+├─ src/
+│  ├─ config.mjs             模型与主机配置、DPAPI 密文持久化
+│  ├─ account.mjs            scrypt 密码哈希、用户名规则、邀请码工具
+│  ├─ dpapi.mjs              Windows DPAPI 封装（stdin 传明文）
+│  ├─ store.mjs              SQLite：账户、邀请码、会话设备、按账户对话、日志
+│  ├─ memory.mjs             上下文自动压缩：触发、摘要、滚动合并、回退、动态输出预算
+│  └─ upstream.mjs           OpenAI 兼容流式适配与 usage 归一化
+├─ public/
+│  ├─ index.html/styles.css/app.js/markdown.js   手机网页版（含登录/注册/同步）
+│  ├─ sw.js/manifest.webmanifest/icons/           可选 PWA 与离线外壳
+│  ├─ admin/                                     电脑控制台
+│  └─ vendor/                                    本地化第三方库与许可证
+├─ scripts/make_icons.py     生成图标（可选）
+├─ tests/                    模拟上游、账户/核心/压缩/DPAPI 测试、真实 Chrome E2E
+├─ docs/                     （运行时可选生成）
+├─ data/                     运行时生成，已 gitignore：配置、密钥密文、SQLite、日志
+├─ LICENSE                   JAZ 公开源代码非商业许可 1.0（版权归 GitHub 账号 JJJJJJJJaz）
+└─ README.md
+```
+
+## 快速开始
+
+### 1. 环境准备
+
+- Node.js 22.5 或更新版本（`node --version`）
+- Windows 10/11 与 PowerShell 5.1+（DPAPI 与启动器依赖；开发/测试使用 Windows PowerShell）
+- 可选：Tailscale 已安装并登录（仅公网手机访问需要；手机不用安装）
+- 可选：Chrome 或 Edge（用独立应用窗口显示控制台）
+
+### 2. 首次启动
+
+```powershell
+# 在本项目 v0.1.0 目录内
+.\start.ps1
+```
+
+启动器会：没有保存密钥且未设置环境变量时提示隐藏输入默认模型 API Key（可直接回车跳过）→ 后台启动只监听 `127.0.0.1:8787` 的网关 → 用 DPAPI 解密/生成管理密钥 → 用 Chrome/Edge 独立窗口打开控制台并自动解锁。
+
+```powershell
+.\start.ps1 -NoBrowser          # 只启动服务
+.\start.ps1 -Port 8790          # 换一个本地端口
+.\start.ps1 -SmokeTest -NoBrowser   # 启动自检后停止
+```
+
+> 初始管理员为 `admin` / `admin123456`。首次登录后在手机「设置 → 修改登录密码」或电脑「账户与设备 → 编辑账户」立即修改。也可以**首次启动前**设置 `JINSHAN_DEFAULT_ADMIN_USERNAME` / `JINSHAN_DEFAULT_ADMIN_PASSWORD` 定制初始管理员；初始化后以数据库中的账户为准。
+
+### 3. 配置模型
+
+控制台「模型」里默认有一个通用占位条目 `本地模型`：地址 `http://127.0.0.1:8080/v1`、模型 ID `local-model`（均为可编辑占位，不代表某个具体模型）。点「编辑」改成你的 OpenAI 兼容服务地址、上游模型 ID、API Key、真实上下文窗口与最大输出，再「测试连接」。
+
+也可以启动前提供环境变量：`$env:QWEN_API_KEY = '...'`（这是默认模型的通用环境变量名，仅内存/启动环境，不写入 config.json）。
+
+### 4. 手机访问与账户注册
+
+1. 电脑与手机在同一局域网时，可用 `http://<电脑IP>:8787` 或本机访问；公网/任意网络推荐在「设置与连接」点 **一键开启 Funnel**，或手动：
+
+   ```powershell
+   tailscale funnel --bg http://127.0.0.1:8787
+   tailscale funnel status
+   ```
+
+   首次在某个 tailnet 使用 Funnel 时，Tailscale 可能给出授权链接，按提示在浏览器同意即可。
+2. 电脑「账户与设备」生成一个本机邀请码并复制给对方。
+3. 手机浏览器打开你的芙芙地址（或在设置中固定手机访问地址）。用已有账户登录；新用户切到「用邀请码注册」，填写用户名、密码、设备名与邀请码，即自动登录并绑定当前设备。
+4. 登录后会自动同步该账户全部历史；同一账户可在更多设备登录。管理员手机端打开左侧抽屉里的「邀请码」可继续生成/复制/撤销邀请码。
+
+关闭公网入口可在控制台点「一键关闭公网入口」或执行 `tailscale funnel reset`。电脑离线时手机显示离线提示；唤醒后若 Funnel 未恢复，在控制台重新点一键开启。
+
+### 5. 可选：安装到主屏幕
+
+Android Chrome 菜单「添加到主屏幕 / 安装应用」；iPhone Safari 分享 →「添加到主屏幕」。不安装不影响网页使用。首次在线打开后 Service Worker 缓存界面外壳，可在电脑离线时显示“电脑还在休息”的提示。
+
+## 主要 API 概览
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/ping` | 存活探测（仅 app/version/serverName/time） |
+| POST | `/api/auth/register` | 用户名 + 密码 + 邀请码注册；自动登录并绑定设备 |
+| POST | `/api/auth/login` | 用户名 + 密码登录；绑定当前设备并签发会话令牌 |
+| POST | `/api/auth/logout` | 退出当前设备会话（需 Bearer） |
+| GET | `/api/me` | 当前账户、设备、模型、能力（需 Bearer） |
+| POST | `/api/account/password` | 修改自己的密码（当前密码 + 新密码） |
+| GET/POST | `/api/account/invitations` | 管理员列出/生成本机邀请码 |
+| DELETE | `/api/account/invitations/:code` | 管理员撤销未使用邀请码 |
+| GET/POST | `/api/conversations` | 当前账户历史列表 / 新建对话 |
+| GET/PATCH/DELETE | `/api/conversations/:id` | 按账户所有权读取/重命名切换模型/删除 |
+| POST | `/api/chat` | SSE 流式聊天、重新生成、压缩进度与 usage |
+| GET | `/api/admin/*` | 电脑控制台接口：仅本机 Host + `X-Admin-Token` |
+
+管理接口包括 `overview`、`models`、`settings`、`invitations`、`accounts`、`devices`、`conversations`、`events`、`export`、`funnel`。
+
+## 数据表（SQLite）
+
+- `accounts`：`id, username, username_norm unique, password_hash(scrypt), role(admin/user), created_at, updated_at, last_login_at, password_changed_at, disabled_at`
+- `invitations`：`code, created_at, expires_at, created_by_type, created_by_account_id, created_by_name, machine_id, used_at, used_by_account_id, revoked_at`
+- `devices`：会话/设备记录 `id, name, token_hash(unique SHA-256), created_at, last_seen_at, revoked_at, account_id`
+- `conversations`：`id, account_id, device_id(nullable, ON DELETE SET NULL), title, model_id, 时间戳 + summary/summary_until_id/summary_tokens/compressed_count/compression_* 用量`
+- `messages`：对话消息全文、reasoning、用量、错误/中止状态；`conversation_id ON DELETE CASCADE`
+- `events`：操作与用量审计日志
+
+旧版无账户数据库启动时自动迁移：新增 `accounts/invitations` 与归属列；历史设备/对话不删除，归到默认管理员。旧版 `conversations.device_id NOT NULL` 重建为可空 `ON DELETE SET NULL`，以便删除设备不丢账户历史。
+
+## 环境变量
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `APP_HOST` | `127.0.0.1` | 网关监听地址；建议保持回环，用 Funnel 发布 |
+| `APP_PORT` | `8787` | 网关端口 |
+| `JINSHAN_DEFAULT_ADMIN_USERNAME` | `admin` | 通用发行版初始管理员用户名；**仅首次初始化前有效** |
+| `JINSHAN_DEFAULT_ADMIN_PASSWORD` | `admin123456` | 初始管理员密码；请立即修改，或首次初始化前覆盖 |
+| `INVITE_TTL_MINUTES` | `1440` | 邀请码默认有效期（分钟），API 可请求 5–43200 |
+| `QWEN_API_KEY` | 空 | 默认模型 API Key 环境变量回退（名称保留兼容，可用于任意兼容服务） |
+| `ADMIN_TOKEN` | 首次随机 | 可选指定控制台管理密钥；不设置则生成并 DPAPI 加密写入 `data/admin-token.txt` |
+| `QWEN_TIMEOUT_MS` | `300000` | 单次主模型请求超时 ms |
+| `JINSHAN_COMPRESS_TIMEOUT_MS` | `360000` | 摘要整理调用超时 ms（5000–1800000） |
+| `PUBLIC_URL` | 空 | 固定对外手机访问地址（可选，也可在控制台设置） |
+| `JINSHAN_DATA_DIR` | 版本目录/data | 数据目录（测试或自托管实例可自定义） |
+| `JINSHAN_MACHINE_ID` | 系统 MachineGuid | 邀请码实例绑定种子（测试用覆盖；通常不设置） |
+| `JINSHAN_DISABLE_TAILSCALE` | 未设置 | 设为 `1` 时禁用真实 Tailscale 探测/控制（测试用） |
+
+## 测试与验证
+
+所有自动化测试仅使用本地模拟上游与临时数据目录，不会读取/修改 `data/` 或真实模型凭据；浏览器测试需要本机 Chrome 或 Edge。
+
+```powershell
+Set-Location <解压后的 v0.1.0 目录>
+
+# 后端 31 项：账户/邀请码/同步 9 + 基础 12 + 自动压缩 7 + DPAPI 3
+node tests\accounts.test.mjs
+node tests\relay.test.mjs
+node tests\memory.test.mjs
+node tests\dpapi.test.mjs
+
+# 真实无头 Chrome 端到端 34 项（模拟上游）
+node tests\browser-check.mjs
+
+# 可选：带演示数据的模拟环境体验（固定端口 18787，mock 上游）
+node tests\demo-server.mjs
+```
+
+- 账户测试覆盖：默认管理员及哈希、用户名/邀请码注册校验、邀请码跨电脑实例拒绝/一次性/撤销/过期、普通账户无管理权限、同账户多设备完整历史同步、不同账户越权隔离、退出仅撤销当前设备、改密、电脑端改管理员用户名/重置密码/升降角色与最后管理员保护、删除设备保留历史、导出脱敏。
+- 浏览器 E2E 覆盖：手机/电脑首次使用版权与退款声明（含 GitHub 地址与已读记忆）、未登录门槛、手机端管理员邀请码、邀请码注册、聊天/流式/停止/刷新恢复、统计与压缩 UI、电脑端账户/设备/模型/对话/日志/设置/关于、修改管理员、删除、导出、离线提示、无 JS/CSP 异常。
+- DPAPI 相关测试仅能在 Windows 当前用户下运行；加解密只能在本机同一用户生效。
+- 真实模型质量、速度与长上下文表现取决于你接入的服务和硬件，本项目不附带也不承诺特定模型/供应商结果。
+
+## 已知边界与路线
+
+- 不包含备份恢复/导入；导出为单向 JSON。
+- 不做并发排队/配额、账户自助删除界面、云端中转、复杂计费、多租户隔离。
+- 不强制原生 App；已有 PWA 外壳可选。
+- 后续可扩展：桌面托盘/开机自启/电脑端安装包、原生壳、更多模型适配、导出加密等。修改核心源代码或任何商业使用均须事先取得版权人 JJJJJJJJaz 的明确批准。
+
+## 许可证
+
+本项目采用自定义 **Fufu Public Source Non-Commercial License 1.0（芙芙公开源代码非商业许可 1.0）**，不是 OSI 认可的开源许可证，也不是 MIT。版权归 GitHub 账号 **JJJJJJJJaz** 所有。
+
+- 允许个人、非商业、原样使用与查看源代码；普通软件配置项（主题、为自己的模型填写 API Key/地址等）可在界面调整。
+- **禁止任何商业开发、销售、转售、付费分发、付费安装/服务、广告变现、捆绑或其他盈利行为**，除非事先取得版权人明确许可。
+- **未经版权人 JJJJJJJJaz 事先明确批准，不得修改源代码等核心内容、制作衍生版本或重新打包发布**；获批准修改仍须遵守非商业许可并保留全部声明。
+- 不得删除、隐藏或绕过首次使用声明、版权声明和许可条款；第三方随附文件（如 `public/vendor/qrcode.mjs`）保留其各自许可。
+- 完整中英文条款以 [LICENSE](LICENSE) 为准；作者官方 GitHub 账号：https://github.com/JJJJJJJJaz ，目标仓库地址：https://github.com/JJJJJJJJaz/fufu-local-ai 。
+- Tailscale 为独立第三方服务，本项目与其无隶属关系。本许可是项目声明而非法律意见；跨境或具体商业争议请依适用法律处理。

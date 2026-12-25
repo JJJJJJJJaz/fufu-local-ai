@@ -1,0 +1,52 @@
+FUFU PUBLIC SOURCE NON-COMMERCIAL LICENSE 1.0
+（芙芙公开源代码非商业许可 1.0）
+
+Copyright (c) 2026 JJJJJJJJaz (GitHub: https://github.com/JJJJJJJJaz). All rights reserved.
+版权所有 © 2026 JJJJJJJJaz（GitHub 账号：JJJJJJJJaz）。保留所有权利。
+
+This repository is publicly visible so that people can learn from, evaluate, and personally use the original project. It is NOT an OSI-approved open-source license. The Chinese and English texts below express the same terms; if there is any uncertainty, the Chinese terms control to the maximum extent permitted by applicable law.
+
+本仓库公开源代码，供学习、评估及个人非商业使用，但并非 OSI 认可的开源许可。任何使用、复制、分发或修改行为均须遵守以下条款。
+
+1. LIMITED PERMISSION / 有限许可
+   Subject to this license, you may view and download the source code, run the unmodified software for your own personal, non-commercial purposes, and share a link to the official repository. You may change normal runtime settings (such as UI theme, model address/API key for your own use) through the provided configuration interfaces; this is not considered modifying the source code.
+
+   在遵守本许可的前提下，你可以查看、下载源代码，以个人非商业目的运行未经修改的软件，并分享官方仓库链接。你可以通过软件提供的配置界面修改正常运行设置（如主题、你自己使用的模型地址/API Key）；这不属于修改源代码。
+
+2. NO COMMERCIAL USE OR PROFIT / 禁止商业开发与盈利
+   Without the prior express permission of the copyright holder JJJJJJJJaz, you may NOT use this project or any substantial part of it for commercial development, commercial operation, or profit. Prohibited activities include, but are not limited to: selling, reselling, renting, licensing, or paid distribution of the software or access to it; charging installation, deployment, configuration, support, training, or consulting fees for it; operating it as a paid or ad-monetized service; bundling it into paid products or commercial offerings; using it for commercial internal operations; or offering modified versions as a commercial product.
+
+   未经版权人 JJJJJJJJaz 事先明确许可，不得将本项目或其重要部分用于商业开发、商业运营或盈利。禁止行为包括但不限于：出售、转售、出租、许可或付费分发本软件及其访问权；就安装、部署、配置、支持、培训或咨询收取费用；把它作为付费或带广告变现的服务运营；把它打包进付费产品或商业产品；用于商业性内部运营；或将修改后的版本作为商业产品提供。
+
+3. NO UNAUTHORIZED MODIFICATION OF CORE CODE / 修改核心需事先批准
+   Without the prior express approval of JJJJJJJJaz, you may NOT modify, adapt, translate, reverse engineer, decompile, disassemble, repackage, or create derivative works of the source code or core parts of this project, including but not limited to server.mjs, src/**, public/** application/UI code, account/authentication logic, database schema, cryptographic handling, licensing code, and first-run notice code. Requests for approval must be made through the official GitHub repository. Any approved modification remains subject to this license, must retain all copyright, license and first-run notices, and grants no commercial rights unless separately agreed in writing. Viewing the repository or submitting an issue does not grant modification, redistribution, or commercial rights.
+
+   未经版权人 JJJJJJJJaz 事先明确批准，不得修改、改编、翻译、逆向工程、反编译、反汇编、重新打包或基于本项目源代码及核心部分创作衍生作品，包括但不限于 server.mjs、src/**、public/** 应用与界面代码、账户/认证逻辑、数据库结构、密码学处理、许可与首次使用声明代码。修改申请须通过官方 GitHub 仓库提出。获批准的修改仍须遵守本许可、保留版权/许可/首次使用声明，且除非另有书面约定不获得任何商业权利。查看仓库或提交 issue 不构成修改、再分发或商业使用授权。
+
+4. REDISTRIBUTION OF ORIGINAL COPIES / 原样非商业分享
+   You may redistribute an unmodified copy only for non-commercial purposes, free of charge, together with this complete LICENSE and all copyright, attribution and first-run notice materials. You must not remove, hide, bypass, alter, or defeat the license, copyright declarations, or first-run/refund warnings. You must not misrepresent the author or imply endorsement by JJJJJJJJaz. Any fork or pull request is solely a contribution proposal; only the copyright holder may merge or distribute modified source, and no rights beyond this license are granted by hosting a fork.
+
+   仅可为非商业目的免费原样分享未经修改的副本，并须附带本完整 LICENSE 及所有版权、署名和首次使用提示材料。不得删除、隐藏、绕过、篡改或破坏许可、版权声明及首次使用/退款提醒。不得虚假声称作者身份或暗示获得 JJJJJJJJaz 的背书。任何 fork 或 Pull Request 仅视为贡献提议；只有版权人有权合并或发布修改后的源代码，托管 fork 不授予超出本许可的权利。
+
+5. NO CHARGING / UNAUTHORIZED SELLERS / 禁止未经授权收费与分销
+   The software is officially provided free of charge. No merchant, reseller, installer, training provider, or other third party is authorized to sell it, charge for it, or bundle it into a paid offering. If you paid anyone for this software, you should retain your payment, chat, and delivery screenshots and immediately demand a refund from that seller. If the seller refuses, you may contact the copyright holder through the official GitHub repository and provide the evidence; the copyright holder intends to pursue the seller's unauthorized commercialization and infringement to the fullest extent permitted by law.
+
+   本软件由作者免费提供。任何商家、分销者、安装者、培训机构或其他第三方均无权销售、收费或把它打包进付费产品。若你曾付费购买，请保留付款、聊天及交付截图，立即要求收款方全额退款。若商家拒绝退款，请通过官方 GitHub 仓库联系版权人并提供证据；版权人将依法追究商家未经授权的商业化与侵权行为。
+
+6. TERMINATION / 权利终止
+   Any breach of this license automatically terminates your rights under it. Upon termination you must stop using and distributing the software and delete all copies in your possession or control. The copyright holder reserves all rights and remedies available under copyright, contract, unfair competition, and other applicable laws.
+
+   任何违反本许可的行为将立即导致你依本许可获得的权利终止。权利终止后，你必须停止使用和分发本软件并删除所持有或控制的全部副本。版权人保留依据著作权、合同、反不正当竞争及其他适用法律追究责任的全部权利与救济。
+
+7. THIRD-PARTY COMPONENTS / 第三方组件
+   Third-party components remain under their own licenses and notices (for example, public/vendor/qrcode.mjs and qrcode.LICENSE.txt are MIT-licensed works of their respective authors). Nothing in this license overrides mandatory third-party license terms.
+
+   第三方组件仍适用其各自的许可与声明（例如 public/vendor/qrcode.mjs 与 qrcode.LICENSE.txt 为各自版权人依 MIT 许可提供的作品）。本许可不改变必须遵守的第三方许可条款。
+
+8. NO WARRANTY / 无担保
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT. TO THE MAXIMUM EXTENT PERMITTED BY LAW, THE COPYRIGHT HOLDER IS NOT LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, OR CONSEQUENTIAL DAMAGES ARISING FROM THE SOFTWARE OR ITS USE. YOU ARE RESPONSIBLE FOR COMPLYING WITH APPLICABLE LAWS AND THIRD-PARTY MODEL/SERVICE TERMS.
+
+   本软件按“现状”提供，不附带任何明示或默示担保，包括适销性、特定用途适用性和不侵权担保。在法律允许的最大范围内，版权人不对因本软件或其使用产生的任何直接、间接、附带、特殊或后果性损失承担责任。使用者应自行遵守适用法律及第三方模型/服务条款。
+
+Contact / 联系方式：through Issues or other public contact methods on the official GitHub repository
+https://github.com/JJJJJJJJaz/fufu-local-ai

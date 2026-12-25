@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#151410">
+  <title>芙芙控制台 · 电脑端</title>
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body>
+  <div class="console">
+    <aside class="sidebar">
+      <div class="side-brand">
+        <span class="side-mark" aria-hidden="true">
+          <svg viewBox="0 0 48 48"><circle cx="29" cy="16" r="7.5"/><path d="M5 38 18 20l8 11 6-7 11 14Z"/></svg>
+        </span>
+        <div>
+          <div class="side-name">芙芙<span class="side-dot">.</span></div>
+          <div class="side-tag">LOCAL AI CONSOLE</div>
+        </div>
+      </div>
+
+      <div class="host-card">
+        <div class="host-card-top">
+          <span class="pulse-dot"></span>
+          <span>本机网关运行中</span>
+          <span class="host-port" id="hostPort">:8787</span>
+        </div>
+        <div class="host-name" id="hostName">芙芙主机</div>
+        <div class="host-sub">只监听 127.0.0.1 · 数据留在此电脑</div>
+      </div>
+
+      <nav class="side-nav" aria-label="控制台导航">
+        <p class="nav-label">工作台</p>
+        <button class="nav-item active" type="button" data-view="overview">
+          <svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z"/></svg>
+          <span>总览</span><em>OVERVIEW</em>
+        </button>
+        <button class="nav-item" type="button" data-view="devices">
+          <svg viewBox="0 0 24 24"><rect x="7" y="2.8" width="10" height="18.4" rx="2.6"/><path d="M10.5 18.4h3M10 6h4"/></svg>
+          <span>账户与设备</span><em>ACCOUNTS</em>
+        </button>
+        <button class="nav-item" type="button" data-view="models">
+          <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 1.8v3.2m6-3.2v3.2M9 19v3.2m6-3.2v3.2M1.8 9H5m-3.2 6H5m14-6h3.2m-3.2 6h3.2"/><circle cx="12" cy="12" r="2"/></svg>
+          <span>模型</span><em>MODELS</em>
+        </button>
+        <p class="nav-label second">观测</p>
+        <button class="nav-item" type="button" data-view="conversations">
+          <svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8A2.5 2.5 0 0 1 17.5 16H11l-4.5 4v-4A2.5 2.5 0 0 1 4 13.5z"/><path d="M8 8h8M8 11.5h5"/></svg>
+          <span>对话记录</span><em>TRANSCRIPTS</em>
+        </button>
+        <button class="nav-item" type="button" data-view="logs">
+          <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="19.5" cy="18" r="1.2"/></svg>
+          <span>使用日志</span><em>EVENT LOG</em>
+        </button>
+        <p class="nav-label second">系统</p>
+        <button class="nav-item" type="button" data-view="settings">
+          <svg viewBox="0 0 24 24"><path d="M4 7h10m4 0h2M4 17h2m4 0h10M4 12h5m4 0h7"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/><circle cx="16" cy="12" r="2"/></svg>
+          <span>设置与连接</span><em>SETTINGS</em>
+        </button>
+        <button class="nav-item" type="button" data-view="about">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><path d="M12 11v5.2m0-8.4v.2"/></svg>
+          <span>关于</span><em>ABOUT</em>
+        </button>
+      </nav>
+
+      <div class="side-foot">
+        <div class="side-foot-row"><span class="foot-dot"></span><span>仅本机可访问控制台</span></div>
+    <div class="side-foot-version">FUFU <span id="sideVersion">v0.1.0</span></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-titles">
+          <p class="breadcrumb">芙芙主机 <span>/</span> <span id="sectionKicker">总览</span></p>
+          <h1 id="sectionTitle">总览</h1>
+        </div>
+        <div class="topbar-actions">
+          <span id="tailscalePill" class="pill neutral"><span class="pill-dot"></span><span id="tailscalePillText">正在检测 Tailscale</span></span>
+          <button id="refreshBtn" class="btn ghost small" type="button">
+            <svg viewBox="0 0 24 24"><path d="M4 11a8 8 0 0 1 14-4.5L20 8M20 4v4h-4M20 13a8 8 0 0 1-14 4.5L4 16m0 4v-4h4"/></svg>
+            刷新
+          </button>
+          <a class="btn ghost small" href="/" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24"><rect x="7" y="2.8" width="10" height="18.4" rx="2.6"/><path d="M10.5 18.4h3"/></svg>
+            手机端预览
+          </a>
+        </div>
+      </header>
+      <div id="viewRoot" class="view-root">
+        <div class="loading-state"><span class="loading-ring"></span><p>正在读取本机网关状态…</p></div>
+      </div>
+    </main>
+  </div>
+
+  <div id="modalRoot"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden><span id="toastText"></span></div>
+  <noscript>芙芙控制台需要启用 JavaScript。</noscript>
+  <script type="module" src="/admin/admin.js"></script>
+</body>
+</html>

@@ -1,0 +1,1207 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { execFileSync, execFile } from 'node:child_process';
+import { ConfigStore, APP_ID, APP_NAME, VERSION, randomId } from './src/config.mjs';
+import { Store, publicMessage, publicConversation } from './src/store.mjs';
+import { streamCompletion, estimateUsage, estimateTokens, UpstreamError } from './src/upstream.mjs';
+import {
+  memoryOptions, validMemoryRows, buildOutboundMessages, estimateOutboundTokens,
+  computeDynamicMaxTokens, computeTriggerTokens, splitCompressionCandidates,
+  fallbackTrimMessages, generateMemorySummary
+} from './src/memory.mjs';
+import { protectSecret, unprotectSecret, isProtectedSecret } from './src/dpapi.mjs';
+import {
+  normalizeUsername, validatePassword, hashPassword, verifyPassword,
+  generateInviteCode, normalizeInviteCode, formatInviteCode, publicAccount
+} from './src/account.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const ROOT = path.dirname(__filename);
+const PUBLIC_DIR = path.join(ROOT, 'public');
+
+const PAIR_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const PAIR_TTL_DEFAULT = 5 * 60 * 1000;
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.svg': 'image/svg+xml; charset=utf-8',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8'
+};
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'X-Frame-Options': 'DENY',
+  'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()'
+};
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+class HttpError extends Error {
+  constructor(status, type, message) {
+    super(message);
+    this.status = status;
+    this.type = type;
+  }
+}
+
+function hashToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+function cleanText(value, max) {
+  return String(value ?? '').replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function deriveTitle(text) {
+  const clean = cleanText(text, 100);
+  const chars = [...clean];
+  return chars.length > 24 ? chars.slice(0, 24).join('') + '…' : (clean || '新对话');
+}
+
+function normalizePairCode(value) {
+  return String(value ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function generatePairCode() {
+  const bytes = crypto.randomBytes(8);
+  let out = '';
+  for (let i = 0; i < 8; i++) out += PAIR_ALPHABET[bytes[i] % PAIR_ALPHABET.length];
+  return out;
+}
+
+let cachedMachineGuid = '';
+function readMachineGuid() {
+  if (cachedMachineGuid) return cachedMachineGuid;
+  if (process.platform === 'win32') {
+    try {
+      const out = execFileSync('reg.exe', ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'], { encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+      const m = /MachineGuid\s+REG_\w+\s+([0-9a-fA-F-]+)/.exec(out);
+      if (m) cachedMachineGuid = m[1].toLowerCase();
+    } catch { /* fall through to host fallback */ }
+  }
+  if (!cachedMachineGuid) cachedMachineGuid = `${os.hostname()}|${os.platform()}|${os.arch()}|${os.homedir()}`;
+  return cachedMachineGuid;
+}
+
+function isLocalAdminHost(req) {
+  const host = String(req.headers.host || '').toLowerCase();
+  return /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host);
+}
+
+function baseHeaders(extra = {}) {
+  return { ...SECURITY_HEADERS, ...extra };
+}
+
+function sendJson(res, status, payload, extraHeaders = {}) {
+  if (res.headersSent) { if (!res.writableEnded) res.end(); return; }
+  const body = Buffer.from(JSON.stringify(payload), 'utf8');
+  res.writeHead(status, baseHeaders({
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': body.length,
+    'Cache-Control': 'no-store',
+    ...extraHeaders
+  }));
+  res.end(body);
+}
+
+function sendError(res, status, type, message) {
+  sendJson(res, status, { error: { type, message } });
+}
+
+async function readJson(req, limit = 262144) {
+  const len = Number(req.headers['content-length'] || 0);
+  if (len > limit) throw new HttpError(413, 'payload_too_large', '请求内容过大');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new HttpError(413, 'payload_too_large', '请求内容过大');
+    chunks.push(chunk);
+  }
+  if (!size) return {};
+  let data;
+  try {
+    data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new HttpError(400, 'invalid_json', '请求内容不是有效的 JSON');
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new HttpError(400, 'invalid_json', '请求内容格式不正确');
+  return data;
+}
+
+let tailscaleCache = { at: 0, value: null };
+function invalidateTailscaleCache() { tailscaleCache = { at: 0, value: null }; }
+export function probeTailscale() {
+  if (tailscaleCache.value && Date.now() - tailscaleCache.at < 10_000) return tailscaleCache.value;
+  const candidates = ['tailscale'];
+  if (process.platform === 'win32') {
+    candidates.push(path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Tailscale', 'tailscale.exe'));
+  }
+  let value = { available: false, online: false, dnsName: '', url: '', backendState: 'NotInstalled' };
+  for (const bin of candidates) {
+    try {
+      const out = execFileSync(bin, ['status', '--json'], { encoding: 'utf8', timeout: 1800, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+      const data = JSON.parse(out);
+      const dnsName = String(data?.Self?.DNSName || '').replace(/\.$/, '');
+      const backendState = data?.BackendState || 'Unknown';
+      let funnelActive = false;
+      let funnelTarget = '';
+      try {
+        const fout = execFileSync(bin, ['funnel', 'status', '--json'], { encoding: 'utf8', timeout: 1800, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+        const fj = JSON.parse(fout);
+        const allow = fj?.AllowFunnel && typeof fj.AllowFunnel === 'object' ? Object.values(fj.AllowFunnel).some(Boolean) : false;
+        const web = fj?.Web && typeof fj.Web === 'object' ? Object.values(fj.Web) : [];
+        for (const site of web) {
+          const handlers = site?.Handlers && typeof site.Handlers === 'object' ? Object.values(site.Handlers) : [];
+          const proxy = handlers.find((h) => h && typeof h.Proxy === 'string')?.Proxy;
+          if (proxy) { funnelTarget = proxy; break; }
+        }
+        funnelActive = allow && !!funnelTarget;
+      } catch { /* Funnel not configured or CLI unavailable */ }
+      value = { available: true, online: backendState === 'Running', dnsName, url: dnsName ? `https://${dnsName}` : '', backendState, funnelActive, funnelTarget };
+      break;
+    } catch { /* try next candidate */ }
+  }
+  tailscaleCache = { at: Date.now(), value };
+  return value;
+}
+
+export function createGateway(options = {}) {
+  const env = options.env || process.env;
+  const dataDir = path.resolve(options.dataDir || env.JINSHAN_DATA_DIR || path.join(ROOT, 'data'));
+  const logger = options.logger || console;
+  const staticDir = options.staticDir || PUBLIC_DIR;
+  const config = new ConfigStore(dataDir, env);
+  // 控制台管理密钥：本地控制台与 /api/admin/* 都需要它。与模型 API Key 完全独立，
+  // 即使 Funnel 的公网入口被访问，也不能借此读取日志、生成配对码或修改模型。
+  const suppliedAdminToken = String(options.adminToken || env.ADMIN_TOKEN || '').trim();
+  let adminToken = suppliedAdminToken;
+  const adminTokenFile = path.join(dataDir, 'admin-token.txt');
+  if (!suppliedAdminToken) {
+    let storedRaw = '';
+    if (fs.existsSync(adminTokenFile)) storedRaw = fs.readFileSync(adminTokenFile, 'utf8').trim();
+    if (storedRaw) {
+      if (isProtectedSecret(storedRaw)) {
+        // 只在内存里保存明文，磁盘上始终是 DPAPI 密文。
+        adminToken = unprotectSecret(storedRaw);
+      } else {
+        adminToken = storedRaw; // 旧版明文管理密钥：读入后立即重写为加密格式
+      }
+    }
+    if (!adminToken) adminToken = crypto.randomBytes(24).toString('base64url');
+    const encryptedToken = protectSecret(adminToken);
+    if (storedRaw !== encryptedToken) {
+      const tmpToken = `${adminTokenFile}.tmp`;
+      fs.writeFileSync(tmpToken, encryptedToken + '\n', { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmpToken, adminTokenFile);
+    }
+  }
+  const store = new Store(dataDir);
+  const startedAt = Date.now();
+  const machineMaterial = String(options.machineId || env.JINSHAN_MACHINE_ID || readMachineGuid());
+  const machineId = crypto.createHash('sha256').update(`jinshan-machine-v1|${machineMaterial}`).digest('hex').slice(0, 32);
+  const authAttempts = new Map();
+  const registerAttempts = new Map();
+  const logError = (...args) => { if (typeof logger.error === 'function') logger.error(...args); };
+  const getTailscale = options.disableTailscale || env.JINSHAN_DISABLE_TAILSCALE === '1'
+    ? () => ({ available: false, online: false, dnsName: '', url: '', backendState: 'Disabled', funnelActive: false, funnelTarget: '' })
+    : probeTailscale;
+
+  function runTailscaleCommand(args, timeoutMs = 25000) {
+    const candidates = ['tailscale'];
+    if (process.platform === 'win32') {
+      candidates.push(path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Tailscale', 'tailscale.exe'));
+    }
+    return new Promise((resolve) => {
+      let index = 0;
+      const attempt = () => {
+        if (index >= candidates.length) { resolve({ ok: false, unavailable: true, stdout: '', stderr: 'Tailscale CLI not found' }); return; }
+        const bin = candidates[index++];
+        execFile(bin, args, { windowsHide: true, timeout: timeoutMs, encoding: 'utf8', maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
+          const out = String(stdout || '');
+          const errOut = String(stderr || '');
+          if (err) {
+            if (err.code === 'ENOENT') { attempt(); return; }
+            resolve({ ok: false, stdout: out, stderr: errOut, timedOut: !!err.killed, code: typeof err.code === 'number' ? err.code : null });
+            return;
+          }
+          resolve({ ok: true, stdout: out, stderr: errOut });
+        });
+      };
+      attempt();
+    });
+  }
+
+  function publicBase(req) {
+    const configured = (config.publicUrl || env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
+    if (configured) return { url: configured, source: 'configured' };
+    const ts = getTailscale();
+    if (ts.url && ts.online && ts.funnelActive) return { url: ts.url, source: 'tailscale' };
+    const host = req.headers.host || `127.0.0.1:${server.address()?.port || 8787}`;
+    return { url: `http://${host}`, source: 'local' };
+  }
+
+  function authSession(req) {
+    const header = req.headers.authorization || '';
+    const match = /^Bearer\s+(.+)$/i.exec(header);
+    if (!match) throw new HttpError(401, 'auth_required', '请先登录账户。');
+    const row = store.getSessionByTokenHash(hashToken(match[1].trim()));
+    if (!row) throw new HttpError(401, 'auth_failed', '登录已失效，请重新登录。');
+    store.touchDevice(row.id, Date.now());
+    const account = {
+      id: row.account_id, username: row.account_username, role: row.account_role,
+      created_at: row.account_created_at, last_login_at: row.account_last_login_at, disabled_at: row.account_disabled_at
+    };
+    return {
+      account: publicAccount(account),
+      device: { id: row.id, name: row.device_name, createdAt: row.device_created_at },
+      tokenHash: hashToken(match[1].trim())
+    };
+  }
+
+  function hitLimit(map, key, limit, windowMs) {
+    const now = Date.now();
+    let entry = map.get(key);
+    if (!entry || now > entry.resetAt) { entry = { count: 0, resetAt: now + windowMs }; map.set(key, entry); }
+    entry.count += 1;
+    if (map.size > 2000) for (const [k, v] of map) if (now > v.resetAt) map.delete(k);
+    if (entry.count > limit) throw new HttpError(429, 'auth_rate_limited', '尝试次数过多，请稍后再试。');
+  }
+
+  function publicInvitation(row, now = Date.now()) {
+    const status = row.used_at ? 'used' : row.revoked_at ? 'revoked' : row.expires_at < now ? 'expired' : 'active';
+    return {
+      code: row.code, displayCode: formatInviteCode(row.code), status, active: status === 'active',
+      boundToThisMachine: row.machine_id === machineId,
+      createdAt: row.created_at, expiresAt: row.expires_at,
+      createdByType: row.created_by_type, createdByAccountId: row.created_by_account_id || null, createdByName: row.created_by_name || '',
+      usedAt: row.used_at || null, usedByAccountId: row.used_by_account_id || null, usedByUsername: row.used_by_username || null, revokedAt: row.revoked_at || null
+    };
+  }
+
+  function createInviteRecord({ ttlMinutes, createdByType, createdByAccountId = null, createdByName = '', deviceId = null }) {
+    let code;
+    do { code = generateInviteCode(); } while (store.getInvitation(code));
+    const now = Date.now();
+    const envDefault = Number(env.INVITE_TTL_MINUTES) || 24 * 60;
+    const requested = ttlMinutes === undefined || ttlMinutes === null || ttlMinutes === '' ? envDefault : Number(ttlMinutes);
+    const minutes = Math.min(43_200, Math.max(5, Number.isFinite(requested) ? Math.round(requested) : 1440));
+    const row = store.createInvitation({ code, now, ttlMs: minutes * 60_000, createdByType, createdByAccountId, createdByName, machineId });
+    store.addEvent({
+      ts: now, deviceId, type: 'invitation.created', message: `${createdByType === 'desktop' ? '电脑端' : '管理员「' + createdByName + '」'}生成了一个本机绑定邀请码（有效期 ${minutes} 分钟）`,
+      data: { createdByType, createdByAccountId, ttlMinutes: minutes, boundToThisMachine: true }
+    });
+    return publicInvitation(row, now);
+  }
+
+  function hasValidAdminToken(req) {
+    const direct = req.headers['x-admin-token'];
+    const bearer = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '')?.[1];
+    const provided = String(Array.isArray(direct) ? direct[0] : (direct || bearer || '')).trim();
+    if (!provided) return false;
+    const a = Buffer.from(hashToken(provided), 'hex');
+    const b = Buffer.from(hashToken(adminToken), 'hex');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  function requireOwnedConversation(id, accountId) {
+    const conv = store.getOwnedConversation(id, accountId);
+    if (!conv) throw new HttpError(404, 'conversation_not_found', '对话不存在、已被删除或不属于当前账户。');
+    return conv;
+  }
+
+  function llmMessages(conversationId) {
+    const rows = store.getMessages(conversationId);
+    return rows
+      .filter((r) => r.role === 'user' || (r.role === 'assistant' && r.content && !r.error_code && !r.aborted))
+      .map((r) => ({ role: r.role, content: r.content }));
+  }
+
+  // ============================ Phone / app API ============================
+
+  async function handleApi(req, res, url) {
+    const pathname = url.pathname;
+    const method = req.method || 'GET';
+    const ip = req.socket.remoteAddress || 'unknown';
+
+    if (pathname === '/api/ping' && method === 'GET') {
+      return sendJson(res, 200, { ok: true, app: APP_ID, version: VERSION, serverName: config.serverName, time: Date.now() });
+    }
+
+    if (pathname === '/api/auth/register' && method === 'POST') {
+      hitLimit(registerAttempts, ip, 20, 10 * 60_000);
+      const body = await readJson(req, 16_384);
+      let identity;
+      try { identity = normalizeUsername(body.username); } catch (err) { throw new HttpError(400, 'invalid_username', err.message); }
+      let password;
+      try { password = validatePassword(String(body.password ?? '')); } catch (err) { throw new HttpError(400, 'invalid_password', err.message); }
+      const code = normalizeInviteCode(body.inviteCode ?? body.code);
+      if (code.length !== 12) throw new HttpError(400, 'invite_invalid', '请输入有效的 12 位邀请码。');
+      const now = Date.now();
+      if (store.getAccountByUsernameNorm(identity.usernameNorm)) throw new HttpError(409, 'username_taken', '这个用户名已被注册，请换一个。');
+      const invite = store.getInvitation(code);
+      if (!invite || invite.used_at || invite.revoked_at || invite.expires_at < now || invite.machine_id !== machineId) {
+        throw new HttpError(400, 'invite_invalid', '邀请码无效、已使用、已过期，或不属于这台电脑。');
+      }
+      const passwordHash = hashPassword(password);
+      const accountId = randomId('acct', 7);
+      const deviceId = randomId('dev', 6);
+      const deviceName = cleanText(body.deviceName, 40) || '网页设备';
+      const token = crypto.randomBytes(32).toString('base64url');
+      store.db.exec('BEGIN IMMEDIATE');
+      try {
+        const again = store.getInvitation(code);
+        if (!again || again.used_at || again.revoked_at || again.expires_at < now || again.machine_id !== machineId) throw new HttpError(400, 'invite_invalid', '邀请码刚被使用或已失效，请换一个邀请码。');
+        if (store.getAccountByUsernameNorm(identity.usernameNorm)) throw new HttpError(409, 'username_taken', '这个用户名已被注册，请换一个。');
+        store.createAccount({ id: accountId, username: identity.username, usernameNorm: identity.usernameNorm, passwordHash, role: 'user', now });
+        if (!store.markInvitationUsed(code, accountId, now)) throw new HttpError(400, 'invite_invalid', '邀请码已失效，请换一个。');
+        store.createDevice({ id: deviceId, name: deviceName, tokenHash: hashToken(token), now, accountId });
+        store.setAccountLastLogin(accountId, now);
+        store.db.exec('COMMIT');
+      } catch (err) {
+        try { store.db.exec('ROLLBACK'); } catch { /* ignore */ }
+        throw err;
+      }
+      const account = store.getAccount(accountId);
+      store.addEvent({ ts: now, deviceId, type: 'invitation.used', message: `管理员邀请码被使用，新账户「${identity.username}」注册成功`, data: { accountId, username: identity.username, invitedByType: invite.created_by_type } });
+      store.addEvent({ ts: now, deviceId, type: 'account.registered', message: `新账户「${identity.username}」注册并绑定了设备「${deviceName}」`, data: { accountId, username: identity.username, role: 'user' } });
+      return sendJson(res, 200, { ok: true, token, account: publicAccount(account), device: { id: deviceId, name: deviceName, createdAt: now }, serverName: config.serverName, version: VERSION });
+    }
+
+    if (pathname === '/api/auth/login' && method === 'POST') {
+      const body = await readJson(req, 8192);
+      const rawUsername = String(body.username ?? '').normalize('NFKC').trim().toLowerCase();
+      hitLimit(authAttempts, `${ip}|${rawUsername}`, 12, 5 * 60_000);
+      let account = null;
+      try { account = rawUsername ? store.getAccountByUsernameNorm(normalizeUsername(body.username).usernameNorm) : null; } catch { account = null; }
+      const ok = !!account && !account.disabled_at && verifyPassword(String(body.password ?? ''), account.password_hash);
+      if (!ok) throw new HttpError(401, 'invalid_credentials', '用户名或密码错误。');
+      const now = Date.now();
+      const deviceId = randomId('dev', 6);
+      const deviceName = cleanText(body.deviceName, 40) || '网页设备';
+      const token = crypto.randomBytes(32).toString('base64url');
+      store.createDevice({ id: deviceId, name: deviceName, tokenHash: hashToken(token), now, accountId: account.id });
+      store.setAccountLastLogin(account.id, now);
+      account = store.getAccount(account.id);
+      store.addEvent({ ts: now, deviceId, type: 'account.login', message: `账户「${account.username}」登录成功，设备「${deviceName}」绑定到该账户`, data: { accountId: account.id, username: account.username, role: account.role } });
+      return sendJson(res, 200, { ok: true, token, account: publicAccount(account), device: { id: deviceId, name: deviceName, createdAt: now }, serverName: config.serverName, version: VERSION });
+    }
+
+    if (pathname === '/api/auth/logout' && method === 'POST') {
+      const session = authSession(req);
+      const now = Date.now();
+      store.revokeDevice(session.device.id, now);
+      store.addEvent({ ts: now, deviceId: session.device.id, type: 'account.logout', message: `账户「${session.account.username}」退出了登录` });
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (pathname === '/api/me' && method === 'GET') {
+      const session = authSession(req);
+      return sendJson(res, 200, {
+        account: session.account,
+        device: session.device,
+        server: { id: APP_ID, name: config.serverName, version: VERSION },
+        models: config.toPublicList(),
+        defaultModelId: config.getEnabledModel()?.id || null,
+        capabilities: { canCreateInvitations: session.account.role === 'admin' }
+      });
+    }
+
+    if (pathname === '/api/account/password' && method === 'POST') {
+      const session = authSession(req);
+      const body = await readJson(req, 8192);
+      const account = store.getAccount(session.account.id);
+      if (!account || !verifyPassword(String(body.currentPassword ?? ''), account.password_hash)) throw new HttpError(400, 'current_password_invalid', '当前密码不正确。');
+      let next;
+      try { next = validatePassword(String(body.newPassword ?? '')); } catch (err) { throw new HttpError(400, 'invalid_password', err.message); }
+      if (next === String(body.currentPassword ?? '')) throw new HttpError(400, 'password_unchanged', '新密码不能与当前密码相同。');
+      store.updateAccountPassword(account.id, hashPassword(next), Date.now());
+      store.addEvent({ deviceId: session.device.id, type: 'account.password_changed', message: `账户「${account.username}」修改了登录密码` });
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (pathname === '/api/account/invitations') {
+      const session = authSession(req);
+      if (session.account.role !== 'admin') throw new HttpError(403, 'admin_required', '只有管理员账户可以生成或管理邀请码。');
+      if (method === 'GET') {
+        const invitations = store.listInvitations(100).filter((row) => row.machine_id === machineId).map((row) => publicInvitation(row));
+        return sendJson(res, 200, { invitations, boundToThisMachine: true });
+      }
+      if (method === 'POST') {
+        const body = await readJson(req, 4096);
+        const invite = createInviteRecord({ ttlMinutes: body.ttlMinutes, createdByType: 'account', createdByAccountId: session.account.id, createdByName: session.account.username, deviceId: session.device.id });
+        return sendJson(res, 200, { invitation: invite });
+      }
+    }
+    let m = /^\/api\/account\/invitations\/([A-Za-z0-9-]+)$/.exec(pathname);
+    if (m && method === 'DELETE') {
+      const session = authSession(req);
+      if (session.account.role !== 'admin') throw new HttpError(403, 'admin_required', '只有管理员账户可以管理邀请码。');
+      const code = normalizeInviteCode(m[1]);
+      const invite = store.getInvitation(code);
+      if (!invite || invite.machine_id !== machineId) throw new HttpError(404, 'invite_not_found', '邀请码不存在。');
+      if (!store.revokeInvitation(code, Date.now())) throw new HttpError(400, 'invite_not_active', '邀请码已使用、已过期或已撤销。');
+      store.addEvent({ deviceId: session.device.id, type: 'invitation.revoked', level: 'warn', message: `管理员「${session.account.username}」撤销了一个本机邀请码` });
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (pathname === '/api/conversations' && method === 'GET') {
+      const session = authSession(req);
+      const conversations = store.listConversations(session.account.id).map(publicConversation);
+      return sendJson(res, 200, { account: session.account, conversations, syncedAt: Date.now() });
+    }
+
+    if (pathname === '/api/conversations' && method === 'POST') {
+      const session = authSession(req);
+      const body = await readJson(req);
+      const model = config.getEnabledModel(typeof body.modelId === 'string' && body.modelId ? body.modelId : undefined);
+      if (!model) throw new HttpError(400, 'model_not_available', '电脑端还没有启用可用的模型，请先在电脑上配置。');
+      const now = Date.now();
+      const conv = store.createConversation({
+        id: randomId('conv', 8), accountId: session.account.id, deviceId: session.device.id,
+        title: cleanText(body.title, 80) || '新对话', modelId: model.id, now
+      });
+      return sendJson(res, 200, { conversation: publicConversation(conv) });
+    }
+
+    m = /^\/api\/conversations\/([A-Za-z0-9_]+)$/.exec(pathname);
+    if (m) {
+      const session = authSession(req);
+      const conv = requireOwnedConversation(m[1], session.account.id);
+      if (method === 'GET') {
+        const messages = store.getMessages(conv.id).map(publicMessage);
+        return sendJson(res, 200, { conversation: { ...publicConversation(conv), messageCount: messages.length }, messages });
+      }
+      if (method === 'PATCH') {
+        const body = await readJson(req);
+        const patch = {};
+        if (body.title !== undefined) {
+          const title = cleanText(body.title, 80);
+          if (!title) throw new HttpError(400, 'invalid_title', '对话标题不能为空。');
+          patch.title = title;
+        }
+        if (body.modelId !== undefined) {
+          const model = config.getEnabledModel(String(body.modelId));
+          if (!model) throw new HttpError(400, 'model_not_available', '所选模型未在电脑端启用。');
+          patch.modelId = model.id;
+        }
+        store.updateConversation(conv.id, patch, Date.now());
+        const updated = store.getConversation(conv.id);
+        return sendJson(res, 200, { conversation: publicConversation(updated) });
+      }
+      if (method === 'DELETE') {
+        store.deleteConversation(conv.id);
+        store.addEvent({ deviceId: session.device.id, type: 'conversation.deleted', level: 'warn', message: `账户「${session.account.username}」删除了对话「${conv.title}」` });
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
+    if (pathname === '/api/chat' && method === 'POST') {
+      const session = authSession(req);
+      const body = await readJson(req, 1_000_000);
+      return handleChat(req, res, session, body);
+    }
+
+    throw new HttpError(404, 'not_found', '接口不存在。');
+  }
+
+  async function handleChat(req, res, session, body) {
+    const device = session.device;
+    const account = session.account;
+    const now = Date.now();
+    const regenerate = body.regenerate === true;
+    let conv = null;
+    if (body.conversationId) {
+      if (typeof body.conversationId !== 'string') throw new HttpError(400, 'invalid_conversation', '对话编号无效。');
+      conv = requireOwnedConversation(body.conversationId, account.id);
+    }
+    if (regenerate && !conv) throw new HttpError(400, 'invalid_regenerate', '没有可重新生成的对话。');
+
+    let model;
+    const requestedModelId = typeof body.modelId === 'string' && body.modelId ? body.modelId : null;
+    if (requestedModelId) {
+      model = config.getEnabledModel(requestedModelId);
+      if (!model) throw new HttpError(400, 'model_not_available', '所选模型未在电脑端启用，请重新选择。');
+    } else if (conv?.model_id) {
+      model = config.getEnabledModel(conv.model_id) || config.getEnabledModel();
+    } else {
+      model = config.getEnabledModel();
+    }
+    if (!model) throw new HttpError(400, 'model_not_available', '电脑端还没有启用可用的模型，请先在电脑上配置。');
+
+    let userMsgId = null;
+    if (regenerate) {
+      let last = store.getLastMessage(conv.id);
+      if (!last) throw new HttpError(400, 'nothing_to_regenerate', '这段对话还没有可以重新生成的回答。');
+      if (last.role === 'assistant') { store.deleteMessage(last.id); last = store.getLastMessage(conv.id); }
+      if (!last || last.role !== 'user') throw new HttpError(400, 'nothing_to_regenerate', '没有可重新生成的提问。');
+      userMsgId = last.id;
+      store.updateConversation(conv.id, { modelId: model.id }, now);
+      conv = store.getConversation(conv.id);
+    } else {
+      if (typeof body.message !== 'string' || !body.message.trim()) throw new HttpError(400, 'empty_message', '请输入想说的话。');
+      const text = body.message.trim();
+      if (text.length > 100_000) throw new HttpError(413, 'message_too_long', '单条消息过长，请精简后再发送。');
+      if (!conv) {
+        conv = store.createConversation({ id: randomId('conv', 8), accountId: account.id, deviceId: device.id, title: deriveTitle(text), modelId: model.id, now });
+      }
+      userMsgId = store.addMessage({ conversationId: conv.id, role: 'user', content: text, reasoning: '', modelId: model.id, now });
+      const patch = { modelId: model.id };
+      if (conv.title === '新对话' && store.getMessages(conv.id).filter((r) => r.role === 'user').length === 1) patch.title = deriveTitle(text);
+      store.updateConversation(conv.id, patch, now);
+      conv = store.getConversation(conv.id);
+    }
+
+    const userMessage = store.getMessage(userMsgId);
+    let activeRows = validMemoryRows(store.getMessagesAfter(conv.id, conv.summary_until_id || 0));
+    if (!activeRows.length || activeRows[activeRows.length - 1].role !== 'user') {
+      throw new HttpError(400, 'nothing_to_send', '没有可发送给模型的内容。');
+    }
+
+    res.writeHead(200, baseHeaders({
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no'
+    }));
+    if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+    let clientGone = false;
+    let activeAbort = null;
+    const sse = (obj) => {
+      if (res.writableEnded || res.destroyed || clientGone) return;
+      res.write(`data: ${JSON.stringify(obj)}\n\n`);
+    };
+    const onClose = () => { clientGone = true; if (activeAbort) { try { activeAbort.abort(); } catch { /* ignore */ } } };
+    res.on('close', onClose);
+    sse({ type: 'meta', conversationId: conv.id, title: conv.title, userMessage: publicMessage(userMessage), model: config.toPublic(model) });
+
+    const apiKey = config.resolveApiKey(model);
+    const contextWindow = Number(model.contextWindow) || 0;
+    const memoryOpts = memoryOptions(model);
+    const mainTimeoutMs = Math.min(3_600_000, Math.max(1000, Number(env.QWEN_TIMEOUT_MS) || Number(model.timeoutMs) || 300_000));
+    // 真实 Qwen 在 8GB 显存机器上整理约 4.3 万 prompt tokens 已需约 123 秒；默认给 6 分钟，避免长对话摘要被过早中止。
+    const summaryTimeoutMs = Math.min(1_800_000, Math.max(5000, Number(env.JINSHAN_COMPRESS_TIMEOUT_MS) || 360_000));
+    let outboundMessages = buildOutboundMessages(conv.summary || '', activeRows);
+    let compressionStarted = false;
+    let compressionSucceeded = false;
+    let fallbackUsed = false;
+    let compressedMessages = 0;
+    let summaryTokens = 0;
+    let compressionUsage = null;
+    let summaryElapsedMs = 0;
+
+    // ---------- 自动上下文压缩：只在下一轮发送前触发，摘要成功才更新记忆 ----------
+    if (memoryOpts.autoCompress && contextWindow > 0) {
+      const priorRows = activeRows.filter((r) => r.id !== userMessage.id);
+      const split = splitCompressionCandidates(priorRows, memoryOpts);
+      if (split.compressedRows.length > 0) {
+        const estimatedFull = estimateOutboundTokens(conv.summary || '', activeRows);
+        const historyAssistant = [...priorRows].reverse().find((r) => r.role === 'assistant' && r.total_tokens !== null && r.total_tokens !== undefined && !r.error_code);
+        const actualProjected = historyAssistant ? Number(historyAssistant.total_tokens) + estimateTokens(userMessage.content) + 4 : 0;
+        const projected = Math.max(estimatedFull, actualProjected);
+        const triggerTokens = computeTriggerTokens({ model, contextWindow });
+        if (projected >= triggerTokens) {
+          compressionStarted = true;
+          sse({ type: 'compression', phase: 'start', projectedTokens: projected, triggerTokens, contextWindow });
+          const opController = new AbortController();
+          activeAbort = opController;
+          let opTimedOut = false;
+          const opTimer = setTimeout(() => { opTimedOut = true; opController.abort(); }, summaryTimeoutMs);
+          try {
+            const result = await generateMemorySummary({
+              model, apiKey, previousSummary: conv.summary || '', rows: split.compressedRows, signal: opController.signal
+            });
+            clearTimeout(opTimer);
+            const untilId = Number(split.compressedRows[split.compressedRows.length - 1].id);
+            const compressedAt = Date.now();
+            const newTokens = estimateTokens(result.summary);
+            store.updateConversationSummary(conv.id, {
+              summary: result.summary, untilId, summaryTokens: newTokens,
+              compressedDelta: split.compressedRows.length, usage: result.usage, now: compressedAt
+            });
+            conv = store.getConversation(conv.id);
+            activeRows = validMemoryRows(store.getMessagesAfter(conv.id, conv.summary_until_id || 0));
+            outboundMessages = buildOutboundMessages(conv.summary || '', activeRows);
+            compressionSucceeded = true;
+            compressedMessages = split.compressedRows.length;
+            summaryTokens = newTokens;
+            compressionUsage = result.usage;
+            summaryElapsedMs = result.elapsedMs;
+            const estAfter = estimateOutboundTokens(conv.summary || '', activeRows);
+            sse({
+              type: 'compression', phase: 'done', compressedMessages, totalCompressed: Number(conv.compressed_count || 0),
+              summary: conv.summary, summaryTokens, memory: publicConversation(conv).memory, usage: result.usage,
+              elapsedMs: result.elapsedMs, estimatedTokensAfter: estAfter, remainingMessages: activeRows.length
+            });
+            store.addEvent({
+              ts: compressedAt, deviceId: device.id, conversationId: conv.id, type: 'context.compressed', level: 'info',
+              message: `自动压缩较早对话 · ${compressedMessages} 条 → 约 ${summaryTokens} tokens 摘要 · 整理消耗 ${result.usage?.totalTokens ?? '—'} tokens`,
+              data: {
+                compressedMessages, totalCompressed: Number(conv.compressed_count || 0), untilId, summaryTokens,
+                usage: result.usage, elapsedMs: result.elapsedMs, projectedBefore: projected, estimatedAfter: estAfter,
+                remainingMessages: activeRows.length
+              }
+            });
+          } catch (err) {
+            clearTimeout(opTimer);
+            if (!clientGone) {
+              const reason = opTimedOut ? '整理超时' : (err?.message || '整理模型调用失败');
+              fallbackUsed = true;
+              const fallback = fallbackTrimMessages({
+                summary: conv.summary || '', priorRows, currentUser: userMessage, model, contextWindow
+              });
+              outboundMessages = fallback.messages;
+              sse({ type: 'compression', phase: 'failed', message: `自动整理较早对话失败（${reason}），本次已回退为仅保留最近对话继续回答。`, droppedMessages: fallback.droppedMessages });
+              store.addEvent({
+                ts: Date.now(), deviceId: device.id, conversationId: conv.id, type: 'context.compression_failed', level: 'warn',
+                message: `自动整理上下文失败：${reason}；本次回退为只发送最近 ${Math.max(0, priorRows.length - fallback.droppedMessages)} 条历史`,
+                data: { reason, code: err?.code || 'compression_failed', droppedMessages: fallback.droppedMessages, projectedBefore: projected }
+              });
+            }
+          } finally {
+            if (activeAbort === opController) activeAbort = null;
+          }
+        }
+      }
+    }
+
+    const dynamicMaxTokens = computeDynamicMaxTokens({ model, outboundMessages, contextWindow });
+    const requestModel = { ...model, maxTokens: dynamicMaxTokens };
+    const started = performance.now();
+    let content = '';
+    let reasoning = '';
+    let usage = null;
+    let finishReason = null;
+    let ttftMs = null;
+    let firstToken = false;
+    let streamError = null;
+    let mainTimedOut = false;
+
+    if (!clientGone) {
+      const mainController = new AbortController();
+      activeAbort = mainController;
+      const timer = setTimeout(() => { mainTimedOut = true; mainController.abort(); }, mainTimeoutMs);
+      try {
+        for await (const ev of streamCompletion({ model: requestModel, apiKey, messages: outboundMessages, signal: mainController.signal })) {
+          if (ev.type === 'content' || ev.type === 'reasoning') {
+            if (!firstToken) { firstToken = true; ttftMs = Math.max(0, Math.round(performance.now() - started)); }
+            if (ev.type === 'content') { content += ev.content; sse({ type: 'content', content: ev.content }); }
+            else { reasoning += ev.content; sse({ type: 'reasoning', content: ev.content }); }
+          } else if (ev.type === 'usage') {
+            usage = ev.usage;
+          } else if (ev.type === 'finish') {
+            finishReason = ev.reason || finishReason;
+          }
+          if (mainController.signal.aborted && !mainTimedOut) break;
+        }
+        if (!mainController.signal.aborted && !finishReason && !content && !reasoning) {
+          streamError = new UpstreamError('upstream_empty', '模型没有返回任何内容，请稍后重试。');
+        }
+      } catch (err) {
+        if (mainTimedOut) streamError = new UpstreamError('upstream_timeout', '模型响应超时，已停止等待，请稍后重试。');
+        else if (mainController.signal.aborted) { /* caller stopped: keep partial content */ }
+        else if (err instanceof UpstreamError) streamError = err;
+        else { logError('[jinshan] upstream failure:', err?.message || err); streamError = new UpstreamError('upstream_error', '生成回答时出错，请稍后重试。'); }
+      } finally {
+        clearTimeout(timer);
+        if (activeAbort === mainController) activeAbort = null;
+      }
+    }
+
+    const elapsedMs = Math.max(0, Math.round(performance.now() - started));
+    const isAborted = clientGone && !mainTimedOut;
+    let outcome = 'ok';
+    let errorCode = null;
+    let errorMessage = null;
+    if (mainTimedOut) { outcome = 'error'; errorCode = 'upstream_timeout'; errorMessage = '模型响应超时，已停止等待，请稍后重试。'; }
+    else if (streamError) { outcome = 'error'; errorCode = streamError.code || 'upstream_error'; errorMessage = streamError.message || '生成回答失败，请稍后重试。'; }
+    else if (isAborted) outcome = 'aborted';
+
+    if (!usage && (content || reasoning)) usage = estimateUsage(outboundMessages, content, reasoning);
+    const completedAt = Date.now();
+    const assistantId = store.addMessage({
+      conversationId: conv.id, role: 'assistant', content, reasoning, modelId: model.id, now: completedAt,
+      elapsedMs, ttftMs, finishReason: outcome === 'aborted' ? 'aborted' : (outcome === 'error' && !finishReason ? 'error' : (finishReason || 'stop')),
+      aborted: outcome === 'aborted', errorCode, errorMessage, usage
+    });
+    const assistantRow = store.getMessage(assistantId);
+    store.updateConversation(conv.id, { modelId: model.id, updatedAt: completedAt }, completedAt);
+    conv = store.getConversation(conv.id);
+
+    const tokenSummary = usage ? `${usage.totalTokens ?? '?'} tokens` : '未返回用量';
+    const data = {
+      modelId: model.id, modelName: model.name, upstreamModel: model.model, elapsedMs, ttftMs, finishReason: assistantRow.finish_reason,
+      usage, contentChars: content.length, reasoningChars: reasoning.length, requestedMaxTokens: dynamicMaxTokens, configuredMaxTokens: Number(model.maxTokens) || null,
+      promptMessages: outboundMessages.length, compression: compressionStarted
+        ? { succeeded: compressionSucceeded, fallbackUsed, compressedMessages, summaryTokens, compressionUsage, summaryElapsedMs }
+        : null
+    };
+    if (outcome === 'ok') {
+      store.addEvent({ ts: completedAt, deviceId: device.id, conversationId: conv.id, type: 'chat.completed', message: `${model.name} 完成回答 · ${tokenSummary} · ${(elapsedMs / 1000).toFixed(1)}s`, data });
+    } else if (outcome === 'aborted') {
+      store.addEvent({ ts: completedAt, deviceId: device.id, conversationId: conv.id, type: 'chat.aborted', level: 'warn', message: `用户停止了生成 · ${model.name}`, data });
+    } else {
+      store.addEvent({ ts: completedAt, deviceId: device.id, conversationId: conv.id, type: 'chat.failed', level: 'error', message: `${model.name}：${errorMessage}`, data: { ...data, errorCode } });
+    }
+
+    if (!isAborted && !res.destroyed) {
+      if (outcome === 'ok') {
+        sse({ type: 'usage', usage });
+        sse({ type: 'done', message: publicMessage(assistantRow), conversation: { id: conv.id, title: conv.title, modelId: conv.model_id, updatedAt: conv.updated_at, memory: publicConversation(conv).memory } });
+      } else {
+        sse({ type: 'error', error: { code: errorCode, message: errorMessage }, message: publicMessage(assistantRow) });
+      }
+    }
+    res.removeListener('close', onClose);
+    if (!res.writableEnded) res.end();
+  }
+
+  // ============================ Admin API (loopback Host + admin token) ============================
+
+  async function handleAdmin(req, res, url) {
+    if (!isLocalAdminHost(req)) throw new HttpError(403, 'admin_local_only', '电脑端控制台只能在这台电脑上打开（127.0.0.1）。');
+    if (!hasValidAdminToken(req)) {
+      throw new HttpError(401, 'admin_auth_required', '需要电脑端管理密钥。请通过启动器打开控制台，或在锁定页输入 data/admin-token.txt 里的管理密钥。');
+    }
+    const pathname = url.pathname;
+    const method = req.method || 'GET';
+
+    if (pathname === '/api/admin/overview' && method === 'GET') {
+      const ts = getTailscale();
+      const ov = store.getOverview();
+      return sendJson(res, 200, {
+        app: { id: APP_ID, name: APP_NAME, version: VERSION },
+        server: { name: config.serverName, startedAt, uptimeMs: Date.now() - startedAt, dataDir, publicUrl: config.publicUrl },
+        counts: { accounts: ov.accounts, devices: ov.devices, revoked: ov.revoked, conversations: ov.conversations, userMessages: ov.messages, replies: ov.usage.replies },
+        usage: {
+          prompt: ov.usage.prompt, completion: ov.usage.completion, total: ov.usage.total, cached: ov.usage.cached,
+          reasoning: ov.usage.reasoning, avgMs: Math.round(ov.usage.avg_ms || 0), avgTtft: Math.round(ov.usage.avg_ttft || 0)
+        },
+        lastActivityAt: ov.lastActivityAt,
+        models: config.toAdminList(),
+        tailscale: ts,
+        envKeyAvailable: !!env.QWEN_API_KEY
+      });
+    }
+
+    if (pathname === '/api/admin/models' && method === 'GET') {
+      return sendJson(res, 200, { models: config.toAdminList() });
+    }
+    if (pathname === '/api/admin/models' && method === 'POST') {
+      const body = await readJson(req);
+      let model;
+      try { model = config.addModel(body); } catch (err) { throw new HttpError(400, 'invalid_model', err.message); }
+      store.addEvent({ type: 'model.created', message: `电脑端新增模型「${model.name}」`, data: { modelId: model.id, upstreamModel: model.model } });
+      return sendJson(res, 200, { model: config.toAdmin(model) });
+    }
+    let m = /^\/api\/admin\/models\/([A-Za-z0-9_]+)$/.exec(pathname);
+    if (m) {
+      if (method === 'PUT') {
+        const body = await readJson(req);
+        let model;
+        try { model = config.updateModel(m[1], body); } catch (err) { throw new HttpError(400, 'invalid_model', err.message); }
+        if (!model) throw new HttpError(404, 'model_not_found', '模型不存在。');
+        store.addEvent({ type: 'model.updated', message: `电脑端更新了模型「${model.name}」`, data: { modelId: model.id, enabled: model.enabled } });
+        return sendJson(res, 200, { model: config.toAdmin(model) });
+      }
+      if (method === 'DELETE') {
+        const existing = config.getModel(m[1]);
+        if (!existing || !config.deleteModel(m[1])) throw new HttpError(404, 'model_not_found', '模型不存在。');
+        store.addEvent({ type: 'model.deleted', level: 'warn', message: `电脑端移除了模型「${existing.name}」`, data: { modelId: existing.id } });
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+    m = /^\/api\/admin\/models\/([A-Za-z0-9_]+)\/test$/.exec(pathname);
+    if (m && method === 'POST') {
+      const model = config.getModel(m[1]);
+      if (!model) throw new HttpError(404, 'model_not_found', '模型不存在。');
+      return sendJson(res, 200, { result: await testModel(model) });
+    }
+
+    if (pathname === '/api/admin/settings' && method === 'POST') {
+      const body = await readJson(req);
+      try { config.updateSettings(body); } catch (err) { throw new HttpError(400, 'invalid_settings', err.message); }
+      store.addEvent({ type: 'settings.updated', message: '电脑端更新了主机设置' });
+      return sendJson(res, 200, { ok: true, server: { name: config.serverName, publicUrl: config.publicUrl } });
+    }
+
+    if (pathname === '/api/admin/invitations') {
+      if (method === 'GET') {
+        const invitations = store.listInvitations(200).filter((row) => row.machine_id === machineId).map((row) => publicInvitation(row));
+        return sendJson(res, 200, { invitations, boundToThisMachine: true, machineLabel: config.serverName });
+      }
+      if (method === 'POST') {
+        const body = await readJson(req, 4096);
+        const invitation = createInviteRecord({ ttlMinutes: body.ttlMinutes, createdByType: 'desktop', createdByName: '电脑端管理员' });
+        const base = publicBase(req);
+        return sendJson(res, 200, { invitation, registerUrl: `${base.url}/`, boundToThisMachine: true, machineLabel: config.serverName });
+      }
+    }
+    m = /^\/api\/admin\/invitations\/([A-Za-z0-9-]+)$/.exec(pathname);
+    if (m && method === 'DELETE') {
+      const code = normalizeInviteCode(m[1]);
+      const invite = store.getInvitation(code);
+      if (!invite || invite.machine_id !== machineId) throw new HttpError(404, 'invite_not_found', '邀请码不存在。');
+      if (!store.revokeInvitation(code, Date.now())) throw new HttpError(400, 'invite_not_active', '邀请码已使用、已过期或已撤销。');
+      store.addEvent({ type: 'invitation.revoked', level: 'warn', message: '电脑端撤销了一个本机邀请码' });
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (pathname === '/api/admin/accounts' && method === 'GET') {
+      const accounts = store.listAccounts().map((row) => ({
+        ...publicAccount(row),
+        activeDeviceCount: Number(row.active_device_count),
+        deviceCount: Number(row.device_count),
+        conversationCount: Number(row.conversation_count),
+        totalTokens: Number(row.total_tokens)
+      }));
+      return sendJson(res, 200, { accounts });
+    }
+    m = /^\/api\/admin\/accounts\/([A-Za-z0-9_]+)$/.exec(pathname);
+    if (m && method === 'PUT') {
+      const existing = store.getAccount(m[1]);
+      if (!existing) throw new HttpError(404, 'account_not_found', '账户不存在。');
+      const body = await readJson(req, 8192);
+      const now = Date.now();
+      let username, usernameNorm;
+      if (body.username !== undefined) {
+        try { ({ username, usernameNorm } = normalizeUsername(body.username)); } catch (err) { throw new HttpError(400, 'invalid_username', err.message); }
+        const conflict = store.getAccountByUsernameNorm(usernameNorm);
+        if (conflict && conflict.id !== existing.id) throw new HttpError(409, 'username_taken', '这个用户名已被其他账户使用。');
+      }
+      let role;
+      if (body.role !== undefined) {
+        if (!['admin', 'user'].includes(body.role)) throw new HttpError(400, 'invalid_role', '账户角色无效。');
+        role = body.role;
+        if (existing.role === 'admin' && role !== 'admin' && existing.disabled_at === null && store.countActiveAdmins(existing.id) === 0) {
+          throw new HttpError(400, 'last_admin', '至少需要保留一个可用的管理员账户。');
+        }
+      }
+      let passwordHash = null;
+      if (body.password !== undefined && body.password !== '') {
+        let password;
+        try { password = validatePassword(String(body.password)); } catch (err) { throw new HttpError(400, 'invalid_password', err.message); }
+        passwordHash = hashPassword(password);
+      }
+      store.db.exec('BEGIN IMMEDIATE');
+      try {
+        if (username !== undefined || role !== undefined) store.updateAccountProfile(existing.id, { username, usernameNorm, role, now });
+        let revokedSessions = 0;
+        if (passwordHash) {
+          store.updateAccountPassword(existing.id, passwordHash, now);
+          revokedSessions = store.revokeDevicesForAccount(existing.id, now);
+        }
+        store.db.exec('COMMIT');
+        const updated = store.getAccount(existing.id);
+        store.addEvent({ type: 'account.updated', level: 'warn', message: `电脑端修改了账户「${existing.username}」${username && username !== existing.username ? ' → 「' + username + '」' : ''}${role && role !== existing.role ? '，角色：' + role : ''}${passwordHash ? '，并重置了登录密码' : ''}`, data: { accountId: existing.id, usernameChanged: !!username && username !== existing.username, role: updated.role, passwordReset: !!passwordHash, revokedSessions } });
+        return sendJson(res, 200, { account: publicAccount(updated), passwordReset: !!passwordHash, revokedSessions });
+      } catch (err) {
+        try { store.db.exec('ROLLBACK'); } catch { /* ignore */ }
+        throw err;
+      }
+    }
+
+    if (pathname === '/api/admin/devices' && method === 'GET') {
+      const devices = store.listDevices().map((d) => ({
+        id: d.id, name: d.name, accountId: d.account_id || null, accountUsername: d.account_username || null, accountRole: d.account_role || null,
+        createdAt: d.created_at, lastSeenAt: d.last_seen_at, revokedAt: d.revoked_at,
+        conversationCount: Number(d.conversation_count), totalTokens: Number(d.total_tokens)
+      }));
+      return sendJson(res, 200, { devices });
+    }
+    m = /^\/api\/admin\/devices\/([A-Za-z0-9_]+)$/.exec(pathname);
+    if (m && method === 'DELETE') {
+      const device = store.getDevice(m[1]);
+      if (!device) throw new HttpError(404, 'device_not_found', '手机不存在。');
+      store.revokeDevice(device.id, Date.now());
+      const owner = device.account_id ? store.getAccount(device.account_id) : null;
+      store.addEvent({ deviceId: device.id, type: 'device.revoked', level: 'warn', message: `电脑端撤销了设备「${device.name}」${owner ? '（账户「' + owner.username + '」）' : ''}的访问权限` });
+      return sendJson(res, 200, { ok: true });
+    }
+    m = /^\/api\/admin\/devices\/([A-Za-z0-9_]+)\/permanent$/.exec(pathname);
+    if (m && method === 'DELETE') {
+      const removed = store.deleteDevicePermanently(m[1]);
+      if (!removed) throw new HttpError(404, 'device_not_found', '手机不存在。');
+      const owner = removed.device.account_id ? store.getAccount(removed.device.account_id) : null;
+      store.addEvent({
+        type: 'device.deleted', level: 'warn',
+        message: `电脑端删除了设备「${removed.device.name}」${owner ? '（账户「' + owner.username + '」）' : ''}；账户历史保留，关联的 ${removed.preservedConversations} 段对话仍可在账户登录后同步`,
+        data: { deviceId: removed.device.id, deviceName: removed.device.name, accountId: removed.device.account_id || null, accountUsername: owner?.username || null, preservedConversations: removed.preservedConversations }
+      });
+      return sendJson(res, 200, { ok: true, deletedDevice: removed.device.id, deviceName: removed.device.name, accountId: removed.device.account_id || null, accountUsername: owner?.username || null, preservedConversations: removed.preservedConversations, deletedConversations: 0 });
+    }
+
+    if (pathname === '/api/admin/conversations') {
+      if (method === 'GET') {
+        const q = cleanText(url.searchParams.get('q') || '', 80);
+        const list = store.listAllConversations(q).map((row) => ({
+          ...publicConversation(row), accountUsername: row.account_username || '未知账户', deviceName: row.device_name || '历史设备', deviceRevokedAt: row.device_revoked_at || null
+        }));
+        return sendJson(res, 200, { conversations: list });
+      }
+      if (method === 'DELETE') {
+        const deleted = store.clearAllConversations();
+        store.addEvent({ type: 'conversations.cleared', level: 'warn', message: `电脑端清空了全部对话记录（${deleted} 段）`, data: { deletedConversations: deleted } });
+        return sendJson(res, 200, { ok: true, deletedConversations: deleted });
+      }
+    }
+    m = /^\/api\/admin\/conversations\/([A-Za-z0-9_]+)$/.exec(pathname);
+    if (m) {
+      const conv = store.getConversation(m[1]);
+      if (!conv) throw new HttpError(404, 'conversation_not_found', '对话不存在。');
+      const device = store.getDevice(conv.device_id);
+      const owner = conv.account_id ? store.getAccount(conv.account_id) : null;
+      if (method === 'GET') {
+        const messages = store.getMessages(conv.id).map(publicMessage);
+        return sendJson(res, 200, { conversation: { ...publicConversation(conv), messageCount: messages.length, deviceName: device?.name || '历史设备', accountUsername: owner?.username || '未知账户' }, messages });
+      }
+      if (method === 'DELETE') {
+        store.deleteConversation(conv.id);
+        store.addEvent({ deviceId: conv.device_id, conversationId: conv.id, type: 'conversation.purged', level: 'warn', message: `电脑端清理了对话「${conv.title}」` });
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
+    if (pathname === '/api/admin/events') {
+      if (method === 'GET') {
+        const limit = Math.min(1000, Math.max(1, Number(url.searchParams.get('limit')) || 200));
+        const events = store.listEvents(limit).map((e) => {
+          let data = null;
+          try { data = e.data_json ? JSON.parse(e.data_json) : null; } catch { /* ignore */ }
+          return { id: Number(e.id), ts: e.ts, deviceId: e.device_id, deviceName: e.device_name || null, conversationId: e.conversation_id, type: e.type, level: e.level, message: e.message, data };
+        });
+        return sendJson(res, 200, { events });
+      }
+      if (method === 'DELETE') {
+        const deleted = store.clearEvents();
+        return sendJson(res, 200, { ok: true, deleted });
+      }
+    }
+    m = /^\/api\/admin\/events\/(\d+)$/.exec(pathname);
+    if (m && method === 'DELETE') {
+      if (!store.deleteEvent(Number(m[1]))) throw new HttpError(404, 'event_not_found', '日志不存在或已被删除。');
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (pathname === '/api/admin/funnel' && method === 'POST') {
+      if (options.disableTailscale || env.JINSHAN_DISABLE_TAILSCALE === '1') {
+        throw new HttpError(503, 'tailscale_disabled', '当前运行环境未启用 Tailscale 控制。');
+      }
+      const body = await readJson(req, 4096);
+      const action = body.action === 'disable' ? 'disable' : body.action === 'status' ? 'status' : 'enable';
+      const port = server.address()?.port || 8787;
+      let result = { ok: true, stdout: '', stderr: '' };
+      if (action === 'enable') {
+        const before = getTailscale();
+        if (!before.available) throw new HttpError(503, 'tailscale_unavailable', '没有在电脑上检测到 Tailscale，请先安装并登录电脑端 Tailscale。');
+        if (!before.online) throw new HttpError(400, 'tailscale_offline', 'Tailscale 当前未登录或服务未运行，请先在电脑上完成登录。');
+        result = await runTailscaleCommand(['funnel', '--bg', `http://127.0.0.1:${port}`]);
+      } else if (action === 'disable') {
+        result = await runTailscaleCommand(['funnel', 'reset']);
+      }
+      if (!result.ok) {
+        const combined = `${result.stdout || ''}\n${result.stderr || ''}`;
+        if (result.unavailable) throw new HttpError(503, 'tailscale_unavailable', '没有找到 Tailscale 命令行工具。');
+        if (/Funnel is not enabled on your tailnet/i.test(combined)) {
+          const link = (combined.match(/https:\/\/login\.tailscale\.com\/\S+/) || [])[0] || '';
+          throw new HttpError(403, 'funnel_not_enabled', `Tailscale 尚未为该网络开启 Funnel 功能。${link ? '请先在浏览器打开授权链接：' + link : '请先在 Tailscale 管理后台启用 Funnel。'}`);
+        }
+        throw new HttpError(502, 'funnel_command_failed', `Tailscale 命令未成功：${(result.stderr || result.stdout || '未知错误').trim().slice(0, 240)}`);
+      }
+      invalidateTailscaleCache();
+      const ts = probeTailscale();
+      if (action === 'enable' && !ts.funnelActive) {
+        throw new HttpError(502, 'funnel_not_active', 'Tailscale 命令已执行，但未检测到生效的 Funnel 配置，请查看 Tailscale 输出或管理后台。');
+      }
+      if (action === 'disable' && ts.funnelActive) {
+        throw new HttpError(502, 'funnel_still_active', '关闭命令已执行，但 Funnel 仍然处于开启状态，请稍后重试。');
+      }
+      const message = action === 'enable' ? '已一键开启 Tailscale Funnel，公网 HTTPS 手机入口已生效' : action === 'disable' ? '已关闭 Tailscale Funnel，公网 HTTPS 手机入口已停止' : '已刷新 Tailscale Funnel 状态';
+      store.addEvent({ type: action === 'enable' ? 'funnel.enabled' : action === 'disable' ? 'funnel.disabled' : 'funnel.status_checked', level: 'info', message });
+      return sendJson(res, 200, {
+        ok: true, action, message, funnelActive: ts.funnelActive, funnelTarget: ts.funnelTarget, url: ts.url,
+        output: String(result.stdout || '').trim().slice(0, 600)
+      });
+    }
+
+    if (pathname === '/api/admin/export' && method === 'GET') {
+      const exported = { app: APP_ID, version: VERSION, exportedAt: new Date().toISOString(), serverName: config.serverName, models: config.toAdminList(), ...store.exportAll() };
+      const body = Buffer.from(JSON.stringify(exported, null, 2), 'utf8');
+      res.writeHead(200, baseHeaders({
+        'Content-Type': 'application/json; charset=utf-8', 'Content-Length': body.length, 'Cache-Control': 'no-store',
+        'Content-Disposition': `attachment; filename="fufu-export-${Date.now()}.json"`
+      }));
+      return res.end(body);
+    }
+
+    throw new HttpError(404, 'not_found', '接口不存在。');
+  }
+
+  async function testModel(model) {
+    const started = performance.now();
+    const url = new URL('models', model.baseUrl);
+    const headers = { 'Accept': 'application/json' };
+    const key = config.resolveApiKey(model);
+    if (key) headers.Authorization = `Bearer ${key}`;
+    try {
+      const r = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+      const latencyMs = Math.round(performance.now() - started);
+      let data = null;
+      try { data = await r.json(); } catch { /* ignore */ }
+      if (!r.ok) {
+        const message = r.status === 401 || r.status === 403 ? '认证失败：API Key 缺失或不正确。' : `模型服务有响应，但返回 HTTP ${r.status}（可能不支持 /models）。`;
+        const result = { ok: false, reachable: true, authorized: r.ok, status: r.status, latencyMs, message };
+        store.addEvent({ type: 'model.tested', level: 'warn', message: `测试「${model.name}」：${message}`, data: result });
+        return result;
+      }
+      const ids = Array.isArray(data?.data) ? data.data.map((x) => x?.id).filter(Boolean) : [];
+      const modelFound = ids.length ? ids.includes(model.model) : null;
+      const result = { ok: modelFound !== false, reachable: true, authorized: true, status: r.status, latencyMs, modelFound, availableModels: ids.slice(0, 24),
+        message: modelFound === false ? `已连通并认证成功，但模型列表里没有 ${model.model}。` : '连接成功，模型服务可访问。' };
+      store.addEvent({ type: 'model.tested', level: result.ok ? 'info' : 'warn', message: `测试「${model.name}」：${result.message}`, data: result });
+      return result;
+    } catch (err) {
+      const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      const result = { ok: false, reachable: false, authorized: false, status: 0, latencyMs: Math.round(performance.now() - started), message: timedOut ? '连接超时：请检查地址，或确认模型正在加载。' : '无法连接模型服务：请确认模型已启动，或检查 API 地址与电脑网络。' };
+      store.addEvent({ type: 'model.tested', level: 'error', message: `测试「${model.name}」：${result.message}`, data: result });
+      return result;
+    }
+  }
+
+  // ============================ Static files ============================
+
+  async function serveStatic(req, res, pathname) {
+    const method = req.method || 'GET';
+    if (method !== 'GET' && method !== 'HEAD') throw new HttpError(405, 'method_not_allowed', '不支持的请求方法。');
+    let decoded;
+    try { decoded = decodeURIComponent(pathname); } catch { throw new HttpError(400, 'bad_request', '路径编码无效。'); }
+    if (decoded.includes('\0') || decoded.includes('..')) throw new HttpError(400, 'bad_request', '路径无效。');
+    let relative;
+    if (decoded === '/' || decoded === '/index.html') relative = 'index.html';
+    else if (decoded === '/admin' || decoded === '/admin/' || decoded === '/admin/index.html') relative = path.join('admin', 'index.html');
+    else relative = decoded.replace(/^\/+/, '');
+    const target = path.resolve(staticDir, relative);
+    if (!target.startsWith(staticDir + path.sep)) throw new HttpError(403, 'forbidden', '禁止访问。');
+    let stat;
+    try { stat = await fs.promises.stat(target); } catch { stat = null; }
+    if (!stat || !stat.isFile()) {
+      if (path.extname(decoded)) throw new HttpError(404, 'not_found', '文件不存在。');
+      // SPA 路由没有使用，只回退到对应入口
+      if (decoded.startsWith('/admin')) {
+        return sendFile(req, res, path.join(staticDir, 'admin', 'index.html'));
+      }
+      throw new HttpError(404, 'not_found', '页面不存在。');
+    }
+    return sendFile(req, res, target, stat);
+  }
+
+  function sendFile(req, res, file, stat = null) {
+    const ext = path.extname(file).toLowerCase();
+    const isHtml = ext === '.html';
+    const headers = baseHeaders({
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Cache-Control': ext === '.png' || ext === '.svg' ? 'public, max-age=86400' : 'no-cache'
+    });
+    if (isHtml || file.endsWith(`${path.sep}admin${path.sep}index.html`)) headers['Content-Security-Policy'] = CSP;
+    fs.stat(file, (err, st) => {
+      if (err) { sendError(res, 404, 'not_found', '文件不存在。'); return; }
+      headers['Content-Length'] = st.size;
+      res.writeHead(200, headers);
+      if ((req.method || 'GET') === 'HEAD') { res.end(); return; }
+      const stream = fs.createReadStream(file);
+      stream.on('error', () => { if (!res.writableEnded) res.end(); });
+      stream.pipe(res);
+    });
+  }
+
+  async function handleRequest(req, res) {
+    const url = new URL(req.url || '/', 'http://localhost');
+    const pathname = url.pathname;
+    if (pathname.startsWith('/api/admin/') || pathname === '/api/admin') return handleAdmin(req, res, url);
+    if (pathname.startsWith('/api/')) return handleApi(req, res, url);
+    if (pathname === '/admin' || pathname.startsWith('/admin/')) {
+      if (!isLocalAdminHost(req)) throw new HttpError(403, 'admin_local_only', '电脑端控制台只能在这台电脑上打开。');
+      return serveStatic(req, res, pathname);
+    }
+    return serveStatic(req, res, pathname);
+  }
+
+  const server = http.createServer((req, res) => {
+    handleRequest(req, res).catch((err) => {
+      if (res.headersSent) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      if (err instanceof HttpError) return sendError(res, err.status, err.type, err.message);
+      logError('[jinshan] request failed:', err?.stack || err);
+      return sendError(res, 500, 'internal_error', '电脑端服务遇到了内部错误，请查看控制台。');
+    });
+  });
+
+  return {
+    server, config, store, dataDir, env, adminToken, adminTokenFile,
+    async listen(port = 8787, host = '127.0.0.1') {
+      await new Promise((resolve, reject) => {
+        const onError = (err) => { server.removeListener('listening', onListening); reject(err); };
+        const onListening = () => { server.removeListener('error', onError); resolve(); };
+        server.once('error', onError);
+        server.once('listening', onListening);
+        server.listen(port, host);
+      });
+      return server.address();
+    },
+    async close() {
+      await new Promise((resolve) => server.close(() => resolve()));
+      store.close();
+    }
+  };
+}
+
+// ============================ CLI entry ============================
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
+if (isMain) {
+  const env = process.env;
+  const host = env.APP_HOST || '127.0.0.1';
+  const port = Number(env.APP_PORT || 8787);
+  const dataDir = env.JINSHAN_DATA_DIR || path.join(ROOT, 'data');
+  const gw = createGateway({ env, dataDir });
+  try {
+    const addr = await gw.listen(port, host);
+    const ts = probeTailscale();
+    const publicUrl = gw.config.publicUrl || env.PUBLIC_URL || ts.url || '';
+    const lines = [
+      '',
+      '  芙芙 · 本地 AI 随身版  ' + VERSION,
+      '  ────────────────────────────────────────────',
+      `  电脑控制台   http://127.0.0.1:${addr.port}/admin`,
+      `  手机远程地址 ${publicUrl || '（尚未配置，请先安装 Tailscale 并登录，或填写手机访问地址）'}`,
+      `  模型服务     ${gw.config.getEnabledModel()?.baseUrl || '尚未配置可用模型'}`,
+      `  密钥状态     ${gw.config.resolveApiKey(gw.config.getEnabledModel() || gw.config.getModel('local_default') || {}) ? '已从环境变量或配置读取' : '未配置（首次可在电脑控制台填写）'}`,
+      `  数据目录     ${dataDir}`,
+      '  ────────────────────────────────────────────',
+      '  手机不在同一网络时，在电脑上执行：',
+      `    tailscale serve --bg http://127.0.0.1:${addr.port}`,
+      '  然后打开电脑控制台，生成二维码给手机扫码。',
+      ''
+    ];
+    console.log(lines.join('\n'));
+  } catch (err) {
+    if (err?.code === 'EADDRINUSE') console.error(`端口 ${port} 已被占用，请设置 APP_PORT 换一个端口。`);
+    else console.error('芙芙启动失败：', err?.message || err);
+    process.exit(1);
+  }
+  const shutdown = async () => { try { await gw.close(); } catch { /* ignore */ } process.exit(0); };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
