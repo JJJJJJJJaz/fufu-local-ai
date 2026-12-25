@@ -1,0 +1,172 @@
+# 芙芙（Fufu）· 项目总档
+
+> 本文档用于长期保存项目的产品定位、关键决策、技术架构、许可边界与开发状态。安装与使用步骤见 [README.md](README.md)。
+
+## 1. 项目身份
+
+| 项目 | 内容 |
+|---|---|
+| 产品名称 | **芙芙**（Fufu） |
+| 桌面入口 / 安装包名称 | **芙芙启动器** |
+| 版本 | `v0.1.0`（Windows 桌面安装包尚未开始） |
+| 作者 / 版权人 | GitHub 账号 **JJJJJJJJaz** |
+| 官方仓库 | https://github.com/JJJJJJJJaz/fufu-local-ai |
+| 许可 | Fufu Public Source Non-Commercial License 1.0（自定义公开源代码非商业许可；见 [LICENSE](LICENSE)） |
+| 技术栈 | Node.js ≥22.5、内置 `node:sqlite`、原生 ESM、原生前端、Windows DPAPI、可选 Tailscale Funnel |
+| 内部兼容标识 | `jinshan` / `JINSHAN_*` / `jinshan.db` 等前缀仅作历史数据与配置兼容，不代表对外品牌 |
+
+## 2. 定位与原则
+
+**芙芙是一套自托管的本地 AI 网页聊天网关：电脑端负责模型、账户、密钥与完整记录；手机端用浏览器登录即可聊天，不强制安装 App。**
+
+- **本地优先**：模型调用、账户、对话原文、日志留在用户自己的电脑。
+- **账户私有**：用户名 + 密码登录；新账户必须本机邀请码；设备归属账户。
+- **记忆可续**：较早对话压缩成结构化摘要，最近原文保留；原始消息永不因此删除。
+- **明示许可**：免费公开源代码，但禁止未经批准商业使用与核心改写；首次使用明确显示版权、唯一仓库、付费退款与侵权提醒。
+- **可自托管**：不绑定特定模型供应商、个人域名、云数据库或第三方业务网关。
+
+## 3. 当前版本功能
+
+### 手机端（浏览器网页，PWA 可选）
+
+- 首次打开先显示版权/非商业声明弹窗：官方 GitHub 仓库、付费退款建议、商家拒绝退款后的侵权举报说明；点击确认后本浏览器记住已读。
+- 未登录只显示登录/注册页；旧扫码直绑已停用。
+- 用户名 + 密码登录；注册需填写本机邀请码、确认密码、设备名。
+- 登录即绑定当前设备到账户，并同步该账户全部历史对话与完整消息正文。
+- 同账户多设备共享历史；退出只撤销当前设备会话。
+- 管理员账户（通用默认 `admin` / `admin123456`，首次初始化前可由环境变量覆盖）可在手机抽屉生成/复制/撤销本机邀请码。
+- 设置：账户/设备信息、修改登录密码、清空本地缓存、退出、主题。
+- SSE 流式回答、停止并保存部分回答、重新生成、思考折叠、安全 Markdown、代码块复制、模型切换。
+- 用量面板：上下文占比、累计与单轮 tokens、缓存命中率、首字延迟、速度、压缩摘要与整理消耗。
+- PWA 可选：Service Worker 缓存界面外壳，离线显示“电脑还在休息”；首次在线仍需访问电脑。
+
+### 电脑端控制台
+
+- 本机 Host 限制 + 独立管理密钥（DPAPI 密文落盘，启动器自动解锁）。
+- 总览：账户数、在线设备数、对话/消息、用量、模型状态、动态。
+- 账户与设备：本机绑定邀请码生成/复制/撤销；账户列表与角色、在线设备数、对话数、tokens；编辑账户可改用户名、重置密码（撤销该账户全部手机旧会话）、设为/取消管理员，至少保留一名管理员；设备按账户展示，可撤销或删除。**删除设备只移除登录记录，不删除账户历史。**
+- 模型：添加/编辑/删除/启停/测试；地址、模型 ID、上下文、最大输出、采样、自动压缩；密钥不回显。
+- 对话记录：按账户、设备、标题、正文搜索；查看消息、思考、错误/中止、用量、压缩归档摘要。
+- 数据管理：清理单条/全部对话、删除单条/清空日志、导出 JSON。
+- 导出包含账户归属、对话、消息、摘要/压缩用量、设备与日志；不包含密码哈希、模型密钥、登录令牌/哈希、邀请码；文件名 `fufu-export-<时间戳>.json`。
+- 设置：主机名、手机地址、Tailscale 检测、一键开启/关闭 Funnel、手动命令、数据路径、DPAPI 信息。
+- 关于页与首次使用声明弹窗。
+
+## 4. 账户、邀请码与权限
+
+```text
+accounts 1 ─── N devices（登录会话 / 设备绑定）
+accounts 1 ─── N conversations ─── N messages
+accounts（管理员）1 ─── N invitations（used_by_account_id）
+desktop 管理员（独立管理密钥）可管理所有账户、设备、对话、日志
+```
+
+- `accounts.role`：`admin` 或 `user`。
+- 注册 `POST /api/auth/register`：用户名 + 密码（≥8 位）+ 邀请码 + 设备名；成功即签发会话并绑定设备。
+- 登录 `POST /api/auth/login`：每次登录新建设备会话并归属该账户。
+- 会话令牌：随机 256-bit Bearer；`devices.token_hash` 只存 SHA-256。
+- 密码：Node scrypt（N=16384,r=8,p=1，16-byte 随机盐，64-byte hash），只存哈希。
+- 数据隔离：对话、消息、压缩记忆通过 `conversations.account_id` 归属账户；手机接口按 `account_id` 校验所有权。
+- 邀请码：12 位随机码（去除易混淆字符）显示 `XXXX-XXXX-XXXX`；默认 24 小时有效（API 5–43200 分钟，环境变量可改默认）；一次性使用、管理员可撤销；`machine_id` 由 MachineGuid 派生并严格匹配当前电脑，跨电脑实例不可用；仅电脑端与 `role=admin` 手机账户可生成/撤销/列出。
+- 电脑端 `PUT /api/admin/accounts/:id`：改用户名、角色、可选重置密码；重置密码同事务撤销该账户全部活跃设备；不能降级最后一名管理员。
+- 旧库迁移：历史设备/对话归属默认管理员；旧设备端令牌没有 `account_id` 不能通过账户认证；旧 `/api/pair` 返回 404。
+
+## 5. SQLite 数据表（`data/jinshan.db`）
+
+- `accounts(id, username, username_norm UNIQUE, password_hash, role, created_at, updated_at, last_login_at, password_changed_at, disabled_at)`
+- `invitations(code PK, created_at, expires_at, created_by_type, created_by_account_id, created_by_name, machine_id, used_at, used_by_account_id, revoked_at)`
+- `devices(id PK, name, token_hash UNIQUE, created_at, last_seen_at, revoked_at, account_id REFERENCES accounts)`
+- `conversations(id PK, account_id NOT NULL REFERENCES accounts ON DELETE CASCADE, device_id NULL REFERENCES devices ON DELETE SET NULL, title, model_id, created_at, updated_at, summary, summary_until_id, summary_updated_at, summary_tokens, compressed_count, compression_calls, compression_prompt_tokens, compression_completion_tokens, compression_total_tokens, compression_cached_tokens)`
+- `messages(id AUTOINCREMENT, conversation_id REFERENCES conversations ON DELETE CASCADE, role, content, reasoning, model_id, created_at, elapsed_ms, ttft_ms, finish_reason, aborted, error_code, error_message, prompt_tokens, completion_tokens, total_tokens, cached_tokens, reasoning_tokens, usage_json)`
+- `events(id AUTOINCREMENT, ts, device_id, conversation_id, type, level, message, data_json)`
+- 迁移：`PRAGMA table_info` 检查补列；旧 `conversations` 缺 `account_id` 时临时关闭外键，新建含账户列与可空设备列的表，复制全部数据归属默认管理员，替换旧表后恢复外键，不丢消息。
+
+## 6. 自动上下文压缩
+
+- 配置：`autoCompress`（true）、`compressThreshold`（0.65）、`compressRecentTokens`（12288）、`summaryMaxTokens`（2048）。
+- 触发：发送新请求前取「历史估算占用」与「最近真实 usage + 新提问估算」较大值；达到 `contextWindow × min(threshold, 1 - maxTokens/contextWindow - 0.03)` 且存在可归档前缀时触发。
+- 切分：从尾部保留至少 4 条且约 `recentTokens` 原文，并向左扩展到完整用户轮次起点；前缀归档。
+- 摘要：同模型较低温度；system 要求保留身份/偏好/事实/决定/待办/命名等且不编造；输入旧摘要 + 新归档消息，支持滚动合并；忽略 reasoning，只取正文。
+- 成功：更新 `summary`、边界、估算 tokens、归档消息数、整理 usage 累计；主请求发送 `system 摘要 + 边界后原文 + 当前提问`。
+- 失败回退：超时/错误/空摘要不阻断主回答；本次只发最近原文，不改摘要/边界、不删除原始记录。
+- 动态输出：`max_tokens=min(配置上限, cw - prompt估算 - reserve)`；reserve=窗口 4% 限 64–8192。
+- 超时：摘要默认 360000ms，主模型默认 300000ms。
+- 原始消息永远保留；手机与电脑端展示摘要与压缩消耗。
+
+## 7. 密钥、安全与网络
+
+- Windows DPAPI CurrentUser：模型 API Key 存 `config.json` 的 `apiKeyEnc`；管理密钥存 `data/admin-token.txt` 的 `dpapi:v1:` 密文；旧明文首次加载自动迁移。明文仅经 PowerShell stdin，不放命令行参数。
+- 仅同电脑同 Windows 用户可解密密文；复制数据到其他机器/账户后需重新填写模型 Key与管理密钥。启动器解密管理密钥并用 URL fragment 自动解锁控制台，随后清理 fragment。
+- 手机不接收模型 Key；密码不回显；邀请码不入导出；日志不记明文密码或密钥。
+- 已知边界：SQLite 原文/日志、浏览器缓存为明文；环境变量 Key 不加密；未做 SQLCipher；Windows-only DPAPI。
+- 网关仅监听 `127.0.0.1:8787`（可改 `APP_PORT`），不暴露模型端口。
+- 手机公网通过 Tailscale Funnel（第三方独立服务），手机无需装 Tailscale/VPN，但必须账户登录。
+- 控制台一键开启/关闭：`tailscale funnel --bg http://127.0.0.1:<port>` / `tailscale funnel reset`，随后失效缓存并重新探测；首次未开通则返回授权提示 URL。
+
+## 8. 主要接口
+
+手机/公开：`GET /api/ping`；`POST /api/auth/register`、`/api/auth/login`、`/api/auth/logout`；`GET /api/me`；`POST /api/account/password`；`GET|POST /api/account/invitations`、`DELETE /api/account/invitations/:code`（admin）；`GET|POST /api/conversations`；`GET|PATCH|DELETE /api/conversations/:id`；`POST /api/chat`（SSE：`meta/compression/reasoning/content/usage/done|error`）。
+
+电脑控制台（仅本机 Host + `X-Admin-Token`）：
+
+- `GET /api/admin/overview`、`GET /api/admin/models`、`POST|PUT|DELETE` 模型、`POST /api/admin/models/:id/test`。
+- `POST /api/admin/settings`、`POST /api/admin/funnel`。
+- `GET|POST /api/admin/invitations`、`DELETE /api/admin/invitations/:code`。
+- `GET /api/admin/accounts`、`PUT /api/admin/accounts/:id`。
+- `GET /api/admin/devices`、`DELETE /api/admin/devices/:id`（撤销）、`DELETE /api/admin/devices/:id/permanent`（删除设备，保留账户历史）。
+- `GET|DELETE /api/admin/conversations`、`GET|DELETE /api/admin/conversations/:id`。
+- `GET|DELETE /api/admin/events`、`DELETE /api/admin/events/:id`。
+- `GET /api/admin/export`。
+
+## 9. 项目结构与首次声明
+
+- `server.mjs`：HTTP/SSE、账户/管理 API、Funnel。
+- `start.ps1`（UTF-8 BOM）：DPAPI 解密管理密钥、启动网关、打开控制台、SmokeTest。`启动芙芙.cmd` 是双击入口。
+- `src/`：`account.mjs`（scrypt/用户名/邀请码）、`config.mjs`、`dpapi.mjs`、`memory.mjs`、`store.mjs`、`upstream.mjs`。
+- `public/`：手机网页、`admin/` 控制台、`notice.js`、Service Worker/图标、vendor（qrcode-generator 历史随附 MIT）。
+- `tests/`：mock 上游、账户/核心/压缩/DPAPI 测试、Chrome CDP E2E。
+
+首次使用声明由 `public/notice.js` 固定：
+
+- 作者/版权人 GitHub `JJJJJJJJaz`；唯一官方仓库 `https://github.com/JJJJJJJJaz/fufu-local-ai`。
+- 芙芙是免费公开源代码项目、不是付费商品；付费用户保存付款/聊天/交付截图向商家申请退款。
+- 商家拒绝退款可通过 GitHub 联系作者并提供证据，作者将以侵权名义举报并追究商家责任。
+- 禁止商业开发、销售、付费分发、盈利；未经作者事先明确批准不得修改源代码等核心内容；不得删除/隐藏或绕过声明。
+- 手机网页和电脑控制台首次加载都显示；`localStorage['fufu.firstRunNotice.v1']='1'` 记住已读；换浏览器/清站点数据再次显示。
+
+## 10. 配置与环境变量
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `APP_HOST` | `127.0.0.1` | 监听地址 |
+| `APP_PORT` | `8787` | 端口 |
+| `JINSHAN_DEFAULT_ADMIN_USERNAME` | `admin` | 仅首次初始化前生效 |
+| `JINSHAN_DEFAULT_ADMIN_PASSWORD` | `admin123456` | 仅首次初始化前生效；尽快改密 |
+| `INVITE_TTL_MINUTES` | `1440` | 邀请码默认有效期 |
+| `QWEN_API_KEY` | 空 | 默认模型环境变量 Key（兼容名） |
+| `ADMIN_TOKEN` | 空 | 指定管理密钥；否则随机并 DPAPI 写 `data/admin-token.txt` |
+| `QWEN_TIMEOUT_MS` | `300000` | 主模型超时 |
+| `JINSHAN_COMPRESS_TIMEOUT_MS` | `360000` | 摘要调用超时 |
+| `PUBLIC_URL` | 空 | 对外访问地址覆盖 |
+| `JINSHAN_DATA_DIR` | `版本目录/data` | 数据目录 |
+| `JINSHAN_MACHINE_ID` | MachineGuid | 邀请码实例绑定种子（测试覆盖） |
+| `JINSHAN_DISABLE_TAILSCALE` | 未设置 | `1` 关闭 Tailscale 集成（测试用） |
+
+## 11. 验证状态（通用开源版）
+
+- 后端 31 项全通过：账户/邀请码/跨设备同步/导出 9 + 流式/错误/中止/模型/删除/导出基础 12 + 自动压缩 7 + DPAPI 3。
+- 真实无头 Chrome 34 项全通过：手机和电脑首用声明、未登录门槛、管理员手机邀请码、邀请码注册、流式/停止/刷新恢复、模型、账户编辑、删除、导出、压缩 UI、离线与无 JS/CSP 错误。
+- 全部使用临时目录与 mock 上游，不读取真实 data。
+- 未验证/未包含：真实手机蜂窝网络实际体验、真实模型特定表现、Windows 安装包、原生 APK、备份恢复导入、数据库整体加密、账户删除/停用 UI、并发配额。
+
+## 12. 路线图与部署边界
+
+1. **GitHub 发布**：网络恢复后创建 `JJJJJJJJaz/fufu-local-ai` 并推送通用项目。
+2. **Windows 桌面软件与电脑端安装包（下一优先级）**：把“芙芙启动器”从脚本升级为可安装 Windows 桌面软件；托盘、启动/停止网关、自动打开控制台、开机自启可选、阻止睡眠可选、首次配置引导、卸载升级与签名；技术候选 Electron/Tauri，需结合本机工具链与下载能力确定。桌面壳不得绕过账户、许可、首用声明与非商业限制。
+3. 后续：真实手机实机验证、更多模型适配、可选数据库/导出加密；备份恢复此前用户表示可忽略、未排期。
+
+公开上游只包含通用源代码、占位默认值与测试数据；真实密钥、个人数据、真实配置和私有部署文件独立保存在使用者本地，不进入上游。修改核心源码、商业使用或衍生发布须取得版权人 `JJJJJJJJaz` 事先明确批准。
+
+---
+
+最后更新：2026-12-25 · 芙芙 `v0.1.0` · Copyright © 2026 JJJJJJJJaz. All rights reserved.
