@@ -893,6 +893,17 @@ export function createGateway(options = {}) {
   async function handleChat(req, res, session, body) {
     const device = session.device;
     const account = session.account;
+    // 家庭版轻量保护：只约束普通成员，管理员始终可恢复配置；未设置环境变量则保持原行为。
+    const isMember = account.role !== 'admin';
+    const memberDailyLimit = Math.max(0, Math.floor(Number(env.FUFU_MEMBER_DAILY_TOKEN_LIMIT) || 0));
+    const memberConcurrency = Math.max(0, Math.floor(Number(env.FUFU_MEMBER_CONCURRENCY) || 0));
+    const memberModels = String(env.FUFU_MEMBER_MODELS || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (isMember && memberConcurrency > 0 && [...activeGenerations.values()].filter((e) => e.accountId === account.id).length >= memberConcurrency) throw new HttpError(429, 'account_concurrency_limit', '该账户正在生成的任务已达上限，请等待完成或停止后再试。');
+    if (isMember && memberDailyLimit > 0) {
+      const today = new Date(); today.setHours(0, 0, 0, 0);
+      const used = Number(store.db.prepare("SELECT COALESCE(SUM(m.total_tokens),0) AS n FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.account_id = ? AND m.role = 'assistant' AND m.created_at >= ?").get(account.id, today.getTime()).n || 0);
+      if (used >= memberDailyLimit) throw new HttpError(429, 'member_daily_token_limit', `该账户今日用量已达上限（${used}/${memberDailyLimit} tokens），请明天再试或联系管理员。`);
+    }
     const now = Date.now();
     const regenerate = body.regenerate === true;
     let conv = null;
@@ -904,6 +915,12 @@ export function createGateway(options = {}) {
 
     let model;
     const requestedModelId = typeof body.modelId === 'string' && body.modelId ? body.modelId : null;
+    if (isMember && memberModels.length) {
+      const allowed = config.listModels().filter((m) => m.enabled && memberModels.includes(m.id));
+      if (!allowed.length) throw new HttpError(403, 'member_model_not_allowed', '管理员尚未向普通成员开放任何可用模型。');
+      if (requestedModelId && !allowed.some((m) => m.id === requestedModelId)) throw new HttpError(403, 'member_model_not_allowed', '管理员未向普通成员开放该模型，请选择其他已启用模型。');
+      if (!requestedModelId && !allowed.some((m) => m.id === conv?.model_id)) model = allowed.find((m) => m.isDefault) || allowed[0];
+    }
     if (requestedModelId) {
       model = config.getEnabledModel(requestedModelId);
       if (!model) throw new HttpError(400, 'model_not_available', '所选模型未在电脑端启用，请重新选择。');
@@ -913,6 +930,7 @@ export function createGateway(options = {}) {
       model = config.getEnabledModel();
     }
     if (!model) throw new HttpError(400, 'model_not_available', '电脑端还没有启用可用的模型，请先在电脑上配置。');
+    if (isMember && memberModels.length && !memberModels.includes(model.id)) throw new HttpError(403, 'member_model_not_allowed', '管理员未向普通成员开放该模型，请选择其他已启用模型。');
     if (conv && activeGenerations.has(conv.id)) throw new HttpError(409, 'generation_in_progress', '这段对话正在生成回答，请等待完成或先停止当前任务；不能同时提交两条。');
 
     const generationJobId = randomId('gen', 10); const generationStartedAt = Date.now(); let userMsgId = null;
@@ -973,7 +991,7 @@ export function createGateway(options = {}) {
     const heartbeat = setInterval(() => { if (res.writableEnded || res.destroyed || clientGone) return; if (res.writableLength > maxSseBuffer) { clientGone = true; try { res.destroy(); } catch { /* ignore */ } return; } try { res.write(': ping\n\n'); } catch { clientGone = true; } }, heartbeatMs); heartbeat.unref?.();
     const onClose = () => { clientGone = true; if (!backgroundMode && activeAbort && !shuttingDown) { try { activeAbort.abort(); } catch { /* ignore */ } } };
     res.on('close', onClose);
-    const generationEntry = { id: generationJobId, backgroundMode, abort: () => { stopRequested = true; if (activeAbort) { try { activeAbort.abort(); } catch { /* ignore */ } } } };
+    const generationEntry = { id: generationJobId, accountId: account.id, backgroundMode, abort: () => { stopRequested = true; if (activeAbort) { try { activeAbort.abort(); } catch { /* ignore */ } } } };
     activeGenerations.set(conv.id, generationEntry);
     let generationFinalized = false;
     try {

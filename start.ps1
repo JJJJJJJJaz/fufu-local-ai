@@ -18,7 +18,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location -LiteralPath $root
-$version = '0.11.2'
+$version = '0.12.0'
 
 if ($Port -lt 1024 -or $Port -gt 65535) {
   Write-Host '端口应在 1024 - 65535 之间。' -ForegroundColor Yellow

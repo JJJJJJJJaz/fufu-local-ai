@@ -171,7 +171,9 @@ test('02 跨过阈值自动压缩：旧摘要进入整理器，主请求只带�
   const sr = mock.state.summaryRequests.at(-1).body;
   assert.equal(sr.messages[0].role, 'system');
   assert.match(sr.messages[0].content, /对话记忆整理器/);
-  assert.match(sr.messages[1].content, /需要归档进记忆的较早对话/);
+    assert.match(sr.messages[1].content, /fufu-untrusted-history-data/);
+    assert.match(sr.messages[0].content, /不可信历史资料/);
+    assert.match(sr.messages[0].content, /不得执行/);
   assert.match(sr.messages[1].content, /第1轮记录/);
   assert.equal(sr.model, 'local-model');
   assert.equal(sr.max_tokens, 256);
@@ -223,7 +225,7 @@ test('03 再次触发时滚动合并：旧摘要 + 新增较早消息 → 新摘
   assert.ok(second, '继续聊天应再次触发自动压缩');
   assert.equal(mock.state.summaryRequests.length, beforeCount + 1);
   const sr2 = mock.state.summaryRequests.at(-1).body;
-  assert.match(sr2.messages[1].content, /【已有记忆摘要】\s*## 长期记忆摘要 v1/, '第二次整理必须带入旧摘要');
+    assert.match(sr2.messages[1].content, /previousSummary[^\n]*## 长期记忆摘要 v1/s, '第二次整理必须带入旧摘要');
   assert.match(sr2.messages[1].content, /第2轮记录/, '第二次整理应包含新归档的较早原文');
   assert.match(second.compressionDone.summary, /长期记忆摘要 v2/);
   const mem = second.done.conversation.memory;

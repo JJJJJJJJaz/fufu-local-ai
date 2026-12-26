@@ -73,7 +73,7 @@ export async function startMockUpstream({ port = 0, apiKey = MOCK_API_KEY } = {}
       state.requests.push({ body, auth: req.headers.authorization, receivedAt: Date.now() });
       // 自动上下文压缩的“记忆整理”请求：与正常聊天分开统计，不计入 callCount。
       const firstSystem = body.messages?.[0]?.role === 'system' ? String(body.messages[0].content || '') : '';
-      const isSummaryRequest = body.messages?.length === 2 && firstSystem.includes('对话记忆整理器') && String(body.messages?.[1]?.content || '').includes('需要归档进记忆的较早对话');
+      const isSummaryRequest = body.messages?.length === 2 && firstSystem.includes('对话记忆整理器') && String(body.messages?.[1]?.content || '').includes('fufu-untrusted-history-data');
       if (isSummaryRequest) {
         state.summaryRequests.push({ body, auth: req.headers.authorization, receivedAt: Date.now() });
         const summaryMode = state.summaryMode || 'normal';
