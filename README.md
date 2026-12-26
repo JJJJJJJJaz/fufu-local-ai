@@ -95,7 +95,7 @@ v0.7.0 曾强制公网 Funnel 激活时管理员必须绑定 TOTP；实际试用
 - 主机端功能平移到 Linux：Dockerfile、docker-compose.yml、systemd、无头 CLI `bin/fufu-host.mjs`（doctor/admin-url/口令备份/恢复）、跨平台数据目录。Linux/Docker 使用主密钥文件 AES-256-GCM 保护 API Key/管理密钥/TOTP/机器备份密钥；Windows 保持 DPAPI。带口令加密备份可迁移到另一主机。
 - 模型连接外部 OpenAI 兼容服务（Ollama/另一台 GPU 电脑/云 API），不含 Windows 本地模型启动器/GPU驱动；建议宿主机 Tailscale 提供 HTTPS/Funnel，管理后台只走私网/SSH。
 - **已实测**：GitHub Actions Ubuntu runner 中真实 `docker build`、非root健康检查、AES-GCM主密钥、远程管理鉴权、口令备份、停服离线恢复/重启回滚全部通过（运行51979100226）；首次真实启动暴露的0.0.0.0绑定问题已由显式容器开关修复。仍仅x86_64 Docker实测，NAS/ARM/GPU/systemd实机待验证；附件源码构建包非预构建镜像。
-## v0.10.1 · 首次创建主机管理员，移除固定默认凭据
+## v0.11.0 · 首次创建主机管理员，移除固定默认凭据
 
 - 全新生产实例不预置 admin/admin123456；首次打开直接创建唯一管理员：强用户名、至少12字符独立密码、确认，拒绝常见弱密码和含用户名密码。未初始化时登录/注册503、LAN绑定拒绝；Docker/Linux用 `bin/fufu-host.mjs bootstrap-url` 发一次性高熵初始化链接，远程无/错令牌403，成功创建后令牌立即删除。已有实例升级无损保留，兼容旧测试夹具仅限 tests 自动化入口。详见 RELEASE_NOTES。
 ## 下载安装（通用发行版）
@@ -104,7 +104,7 @@ v0.7.0 曾强制公网 Funnel 激活时管理员必须绑定 TOTP；实际试用
 
 | 安装包 | 适用平台 | 版本 | 首次启动需要做什么 |
 |---|---|---|---|
-| `Fufu-Setup-0.10.1.exe` | Windows 10/11 x64 | 桌面端 0.10.0（内置配套通用手机端 0.2.0） | 安装并启动芙芙，按控制台首次配置向导修改默认管理员密码、检测并连接自己的模型、生成手机入口二维码；内置 Node.js 运行时，不需要另装 Node |
+| `Fufu-Setup-0.11.0.exe` | Windows 10/11 x64 | 桌面端 0.10.0（内置配套通用手机端 0.2.0） | 安装并启动芙芙，按控制台首次配置向导修改默认管理员密码、检测并连接自己的模型、生成手机入口二维码；内置 Node.js 运行时，不需要另装 Node |
 | `Fufu-Mobile-0.2.0.apk` | Android 8.0+（minSdk 26） | 手机端 0.2.0（versionCode 3） | 打开后填写**你自己电脑**的芙芙地址（如 HTTPS Funnel 地址）；通用版不预置任何人的服务器 |
 
 - Windows 安装包目前未做 Authenticode 代码签名，SmartScreen 可能提示“未知发布者”；请只从本仓库 Releases 下载并核对 `SHA256SUMS.txt`。
@@ -179,7 +179,7 @@ v0.7.0 曾强制公网 Funnel 激活时管理员必须绑定 TOTP；实际试用
 ## 目录结构
 
 ```text
-v0.10.1/
+v0.11.0/
 ├─ 启动芙芙.cmd              Windows 双击入口（调用 start.ps1）
 ├─ start.ps1                 启动器：启动隐藏服务、DPAPI 解密管理密钥并打开控制台窗口
 ├─ server.mjs                单机网关入口（API、静态文件、SSE 通道）
@@ -269,7 +269,7 @@ Android Chrome 菜单「添加到主屏幕 / 安装应用」；iPhone Safari 分
 - 自动启动网关子进程（独立现代 Node.js，支持 `node:sqlite`）；退出启动器时同步结束由它拉起的网关。若检测到脚本实例已在 8787 端口运行，会直接复用而不会重复启动或强行结束它。
 - 可选「开机自动启动」「阻止系统睡眠」；可重启由桌面壳管理的本地网关。
 - **本地模型自动启动**：启动时先按 `<dataDir>/model-services.json` 健康检查；模型已在线直接复用，未运行则自动拉起对应服务，显示水蓝启动进度窗，等健康端点确认模型已加载后才启动网关并打开控制台。模型进程日志在 `data/logs/model-<id>.out.log`；若失败显示原因/日志位置并仍可打开控制台排查。托盘显示模型状态，失败时可右键“重试自动启动本地模型”。退出桌面应用时只停止由本次启动器拉起的模型进程树；外部手动启动/复用的模型不会被关闭。
-- 单个安装包 `Fufu-Setup-0.10.1.exe`：WinForms 安装向导（可选择目录、进度条、完成后启动），释放运行时与网关源码到安装目录，创建桌面与开始菜单快捷方式，并注册当前用户的卸载项；`FufuUninstall.exe` 卸载程序并保留用户数据。
+- 单个安装包 `Fufu-Setup-0.11.0.exe`：WinForms 安装向导（可选择目录、进度条、完成后启动），释放运行时与网关源码到安装目录，创建桌面与开始菜单快捷方式，并注册当前用户的卸载项；`FufuUninstall.exe` 卸载程序并保留用户数据。
 - 数据目录选择顺序：`FUFU_DATA_DIR` / `JINSHAN_DATA_DIR` 环境变量 → `%APPDATA%\FufuLauncher\launcher.json` 的 `dataDir` → 可执行文件同级 `data/`（便携部署）→ 默认 `%APPDATA%\FufuLauncher\data`。
 - 安装包与程序当前未进行商业代码签名，Windows SmartScreen 可能显示“未知发布者”；请只使用版权人 `JJJJJJJJaz` 发布的文件。第三方 Electron/Chromium/Node 运行时保留各自许可文件。
 - **图形化首次配置向导（v0.1.1）**：全新实例确认版权声明并解锁控制台后自动打开五步水蓝向导。① 修改公开默认管理员密码（至少 10 字符、需二次确认，不能沿用 `admin123456`；旧会话撤销）；② 检查固定回环端口上的 Ollama / LM Studio / llama.cpp / PolyStrata 等 OpenAI 兼容服务并列出真实模型 ID，也可选择第三方 API；保存后自动调用 `/models` 测试，成功后替换占位模型，API Key 输入后从向导清除、由 DPAPI 加密且不回显；③ 引导安装/登录 Tailscale Funnel，可一键开启并展示 HTTPS 地址与二维码；④ 汇总安全/模型/手机访问状态，警告不会因跳过而消失。已有配置的升级实例自动视为已完成，不会强制覆盖；之后可从总览横幅/“重新打开配置向导”再次打开。模型自动启动的图形化编辑器仍属后续。

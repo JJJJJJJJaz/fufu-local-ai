@@ -8,7 +8,7 @@
 |---|---|
 | 产品名称 | **芙芙**（Fufu） |
 | 桌面入口 / 安装包名称 | **芙芙启动器** |
-| 版本 | `v0.10.1` 全新实例首次创建管理员（桌面/网关/前端 0.10.0；Android壳仍0.3.4/versionCode8；Android 壳 0.2.0/versionCode 3；Windows 未做 Authenticode，APK 用项目自有密钥签名） |
+| 版本 | `v0.11.0` 全新实例首次创建管理员（桌面/网关/前端 0.10.0；Android壳仍0.3.4/versionCode8；Android 壳 0.2.0/versionCode 3；Windows 未做 Authenticode，APK 用项目自有密钥签名） |
 | 作者 / 版权人 | GitHub 账号 **JJJJJJJJaz** |
 | 官方仓库 | https://github.com/JJJJJJJJaz/fufu-local-ai |
 | 许可 | GNU AGPL-3.0-or-later + 商业双许可；见 [LICENSE](LICENSE)、[COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)、[CLA.md](CLA.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。v0.1.2 及更早版本保留其原许可 |
@@ -209,4 +209,4 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 - v0.8.5：按手感反馈扩大抽屉手势：app.js EDGE_ZONE34→96px；打开阈值dx>=48或dx>=28且v>=.35；关闭dx<=-42或dx<=-24且v>=.4；水平需>=40且横纵比1.05。Android updateDrawerGestureExclusion宽34→96dp仍低于200dp限制。Chrome真实触摸回归44项通过：起点x=90慢滑dx62、~360ms成功打开，纵向误触/关闭/设置正常。Android0.3.4/code8实际编译签名632350字节 SHA256 98915c87f8b6fc92f76e5cbd4fb4f7e7df917b6b16ad0025d78e6034c5f06163；未真机验证手感/ROM排除。
 - v0.9.0 Linux/Docker主机端预览：dpapi.mjs新增configureSecretStore/file provider AES-256-GCM主密钥文件（自动生成0600或FUFU_MASTER_KEY_FILE外部Secret，缺失/错不降级明文）；ConfigStore/server初始化；backup.mjs机器密钥统一受保护（移除non-win明文JSON旧分支），口令备份跨目录恢复测试。bin/fufu-host.mjs CLI version/doctor/admin-url/backup-create/list/inspect/restore --yes，口令仅env；server allowRemoteAdmin/FUFU_ADMIN_ALLOW_REMOTE仍强制高熵管理token（短于32字符拒绝远程）；FUFU_DATA_DIR优先。新增Dockerfile(node22-bookworm-slim非root/卷/healthcheck/SIGTERM)、docker-compose.yml(默认127.0.0.1发布、data卷、降权、extra_hosts)、.dockerignore/.env.example、deploy/systemd/fufu-host.service+env示例、docs/LINUX_DOCKER.md。新增linux-host.test3项、linux-deploy-config1项；总后端+Linux71项通过（修正mobile-update测试硬编码旧版本），Windows dpapi/备份回归通过。真实Chrome主回归44项通过。**本机无Docker/Podman/WSL且非管理员，未实际构建/运行容器、systemd、NAS/ARM/GPU；仅Node在Windows上file provider实测+静态审计，发布主机源码tar非镜像，不称硬件认证/审计。**
 - v0.9.1：真实GitHub Actions Ubuntu运行51979100226 job160711249211通过Docker build→非root健康check→主密钥0600/AES密文→CLI doctor/admin-url/远程管理401/200→口令备份→停新容器恢复→重启回滚验证。修复0.9.0初版实际运行暴露的APP_HOST=0.0.0.0被LAN规则拒绝：仅FUFU_ALLOW_WILDCARD_BIND=1容器显式允许，普通网关/LAN默认仍拒绝。Linux host tests4项+deploy静态1项通过。仍仅Ubuntu x86_64 Docker实测，不含systemd实机/NAS/ARM/GPU。桌面0.9.1重新构建。
-- v0.10.1：新生产实例 Store不种子默认管理员；首次 /api/setup/status needsSetup，boot直接显示创建主机管理员表单。POST /api/setup/owner仅回环或正确高熵bootstrap令牌；用户名/密码验证、至少12位、拒绝常见弱/含用户名/纯重复；BEGIN IMMEDIATE事务仅0账户创建唯一管理员；成功删密文bootstrap-token.txt并永久410。未初始化登录/注册503 setup_required，LAN绑定拒绝。CLI bootstrap-url输出一次性链接。旧tests自动化入口显式legacy夹具，生产不启用。bootstrap-owner.test2项、bootstrap-browser真实Chrome通过、accounts12回归。
+- v0.11.0：新生产实例 Store不种子默认管理员；首次 /api/setup/status needsSetup，boot直接显示创建主机管理员表单。POST /api/setup/owner仅回环或正确高熵bootstrap令牌；用户名/密码验证、至少12位、拒绝常见弱/含用户名/纯重复；BEGIN IMMEDIATE事务仅0账户创建唯一管理员；成功删密文bootstrap-token.txt并永久410。未初始化登录/注册503 setup_required，LAN绑定拒绝。CLI bootstrap-url输出一次性链接。旧tests自动化入口显式legacy夹具，生产不启用。bootstrap-owner.test2项、bootstrap-browser真实Chrome通过、accounts12回归。

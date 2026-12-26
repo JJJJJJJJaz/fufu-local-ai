@@ -214,6 +214,7 @@ export function createGateway(options = {}) {
   let guiRestoreBusy = false;
   // 正在生成回答的会话（只在电脑端进程内）：HTTP 连接断开不等于任务取消；显式 Stop 才中止上游。
   const activeGenerations = new Map();
+  let shuttingDown = false;
   const forcedAdminTrustedOnly = options.adminTrustedOnly === true || env.FUFU_ADMIN_TRUSTED_ONLY === '1';
   const remoteAdminRequested = options.allowRemoteAdmin === true || env.FUFU_ADMIN_ALLOW_REMOTE === '1';
   let adminTrustedOnly = forcedAdminTrustedOnly;
@@ -255,6 +256,7 @@ export function createGateway(options = {}) {
   const isAutomatedFixture = /[\\/]tests[\\/]/i.test(String(process.argv[1] || ''));
   const seedLegacyAdmin = options.legacyDefaultAdmin === true || (options.legacyDefaultAdmin !== false && isAutomatedFixture);
   const store = new Store(dataDir, { seedLegacyAdmin });
+  try { const interrupted = store.recoverInterruptedGenerations(); if (interrupted.length) logger.warn?.('[fufu] interrupted generations recovered:', interrupted.length); } catch (err) { logger.warn?.('[fufu] recover generations failed:', err?.message || err); }
   let needsSetup = store.countAccounts() === 0;
   const bootstrapTokenFile = path.join(dataDir, 'bootstrap-token.txt');
   let bootstrapToken = '';
@@ -463,9 +465,10 @@ export function createGateway(options = {}) {
     const pathname = url.pathname;
     const method = req.method || 'GET';
     const ip = rateSource(req).ip;
+    if (shuttingDown && pathname !== '/api/ping') throw new HttpError(503, 'host_draining', '主机正在安全停止，暂不接收新请求，请稍后重连。');
 
     if (pathname === '/api/ping' && method === 'GET') {
-      return sendJson(res, 200, { ok: true, app: APP_ID, version: VERSION, serverName: config.serverName, needsSetup, time: Date.now() });
+      return sendJson(res, 200, { ok: true, app: APP_ID, version: VERSION, serverName: config.serverName, needsSetup, draining: shuttingDown, time: Date.now() });
     }
     if (pathname === '/api/setup/status' && method === 'GET') {
       return sendJson(res, 200, { ok: true, needsSetup, local: isLocalAdminHost(req, boundAdminAddress()), version: VERSION });
@@ -897,6 +900,7 @@ export function createGateway(options = {}) {
       model = config.getEnabledModel();
     }
     if (!model) throw new HttpError(400, 'model_not_available', '电脑端还没有启用可用的模型，请先在电脑上配置。');
+    if (conv && activeGenerations.has(conv.id)) throw new HttpError(409, 'generation_in_progress', '这段对话正在生成回答，请等待完成或先停止当前任务；不能同时提交两条。');
 
     let userMsgId = null;
     if (regenerate) {
@@ -922,6 +926,8 @@ export function createGateway(options = {}) {
     }
 
     const userMessage = store.getMessage(userMsgId);
+    const generationJobId = randomId('gen', 10); const generationStartedAt = Date.now();
+    if (!store.startGenerationJob({ id: generationJobId, conversationId: conv.id, accountId: account.id, modelId: model.id, now: generationStartedAt })) throw new HttpError(409, 'generation_in_progress', '这段对话正在生成回答，不能同时提交两条。');
     let activeRows = validMemoryRows(store.getMessagesAfter(conv.id, conv.summary_until_id || 0));
     if (!activeRows.length || activeRows[activeRows.length - 1].role !== 'user') {
       throw new HttpError(400, 'nothing_to_send', '没有可发送给模型的内容。');
@@ -940,13 +946,17 @@ export function createGateway(options = {}) {
     const backgroundMode = String(req.headers['x-fufu-background'] || '') === '1';
     let activeAbort = null;
     let stopRequested = false;
+    const maxSseBuffer = Math.max(65536, Number(env.FUFU_MAX_SSE_BUFFER_BYTES) || 1024 * 1024);
     const sse = (obj) => {
       if (res.writableEnded || res.destroyed || clientGone) return;
+      if (res.writableLength > maxSseBuffer) { clientGone = true; try { res.destroy(); } catch { /* ignore */ } return; }
       res.write(`data: ${JSON.stringify(obj)}\n\n`);
     };
-    const onClose = () => { clientGone = true; if (!backgroundMode && activeAbort) { try { activeAbort.abort(); } catch { /* ignore */ } } };
+    const heartbeatMs = Math.max(1000, Number(env.FUFU_SSE_HEARTBEAT_MS) || 15000);
+    const heartbeat = setInterval(() => { if (res.writableEnded || res.destroyed || clientGone) return; if (res.writableLength > maxSseBuffer) { clientGone = true; try { res.destroy(); } catch { /* ignore */ } return; } try { res.write(': ping\n\n'); } catch { clientGone = true; } }, heartbeatMs); heartbeat.unref?.();
+    const onClose = () => { clientGone = true; if (!backgroundMode && activeAbort && !shuttingDown) { try { activeAbort.abort(); } catch { /* ignore */ } } };
     res.on('close', onClose);
-    const generationEntry = { backgroundMode, abort: () => { stopRequested = true; if (activeAbort) { try { activeAbort.abort(); } catch { /* ignore */ } } } };
+    const generationEntry = { id: generationJobId, backgroundMode, abort: () => { stopRequested = true; if (activeAbort) { try { activeAbort.abort(); } catch { /* ignore */ } } } };
     activeGenerations.set(conv.id, generationEntry);
     sse({ type: 'meta', conversationId: conv.id, title: conv.title, userMessage: publicMessage(userMessage), model: config.toPublic(model) });
 
@@ -1053,6 +1063,7 @@ export function createGateway(options = {}) {
     let firstToken = false;
     let streamError = null;
     let mainTimedOut = false;
+    let lastPartialPersistAt = 0;
 
     if ((!clientGone || backgroundMode) && !stopRequested) {
       const mainController = new AbortController();
@@ -1064,6 +1075,8 @@ export function createGateway(options = {}) {
             if (!firstToken) { firstToken = true; ttftMs = Math.max(0, Math.round(performance.now() - started)); }
             if (ev.type === 'content') { content += ev.content; sse({ type: 'content', content: ev.content }); }
             else { reasoning += ev.content; sse({ type: 'reasoning', content: ev.content }); }
+            const nowTick = Date.now();
+            if (nowTick - lastPartialPersistAt >= Math.max(100, Number(env.FUFU_PARTIAL_FLUSH_MS) || 1000)) { lastPartialPersistAt = nowTick; try { store.updateGenerationJob(generationJobId, { content, reasoning, now: nowTick }); } catch (persistErr) { logError('[fufu] partial snapshot failed:', persistErr?.message || persistErr); } }
           } else if (ev.type === 'usage') {
             usage = ev.usage;
           } else if (ev.type === 'finish') {
@@ -1101,6 +1114,8 @@ export function createGateway(options = {}) {
       elapsedMs, ttftMs, finishReason: outcome === 'aborted' ? 'aborted' : (outcome === 'error' && !finishReason ? 'error' : (finishReason || 'stop')),
       aborted: outcome === 'aborted', errorCode, errorMessage, usage
     });
+    const jobFinalStatus = outcome === 'ok' ? 'completed' : outcome === 'aborted' ? 'aborted' : 'failed';
+    store.finishGenerationJob(generationJobId, { status: jobFinalStatus, finishReason: outcome, errorCode, errorMessage, messageId: assistantId, now: completedAt });
     const assistantRow = store.getMessage(assistantId);
     store.updateConversation(conv.id, { modelId: model.id, updatedAt: completedAt }, completedAt);
     conv = store.getConversation(conv.id);
@@ -1130,6 +1145,7 @@ export function createGateway(options = {}) {
       }
     }
     res.removeListener('close', onClose);
+    clearInterval(heartbeat);
     if (activeGenerations.get(conv.id) === generationEntry) activeGenerations.delete(conv.id);
     if (!res.writableEnded) res.end();
   }
@@ -1711,7 +1727,18 @@ export function createGateway(options = {}) {
       return server.address();
     },
     async close() {
-      await new Promise((resolve) => server.close(() => resolve()));
+      if (server.listening) shuttingDown = true;
+      const closed = server.listening ? new Promise((resolve) => server.close(() => resolve())) : Promise.resolve();
+      const graceMs = Math.max(0, Number(env.FUFU_SHUTDOWN_GRACE_MS ?? options.shutdownGraceMs) || 25000);
+      if (activeGenerations.size && graceMs > 0) {
+        // 停止接新任务，给正在生成的回答有限宽限；不无限等待挂起 SSE。
+        const deadline = Date.now() + graceMs;
+        while (activeGenerations.size && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      for (const entry of activeGenerations.values()) { try { entry.abort(); } catch { /* ignore */ } }
+      if (activeGenerations.size) { const until = Date.now() + 800; while (activeGenerations.size && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 20)); }
+      try { server.closeAllConnections?.(); } catch { /* ignore */ }
+      await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 500))]);
       try { if (JSON.parse(fs.readFileSync(path.join(dataDir, 'gateway.lock'), 'utf8')).pid === process.pid) fs.unlinkSync(path.join(dataDir, 'gateway.lock')); } catch { /* ignore */ }
       store.close();
     }

@@ -18,6 +18,17 @@ export class Store {
     // v0.7 认证限速持久化：只存带域哈希的键，跨重启累计；不含原始 IP/用户名。
     this.db.exec(`CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL, reset_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_rate_limits_reset ON rate_limits(reset_at);`);
+    // v0.11 生成任务持久化：部分文本节流快照，进程重启后由启动恢复标记中断，避免已生成内容全部丢失。
+    this.db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS generation_jobs (
+        id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, account_id TEXT NOT NULL, model_id TEXT NOT NULL,
+        status TEXT NOT NULL, content TEXT NOT NULL DEFAULT '', reasoning TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, completed_at INTEGER,
+        finish_reason TEXT, error_code TEXT, error_message TEXT, message_id INTEGER
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_generation_one_running ON generation_jobs(conversation_id) WHERE status = 'running';
+      INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, strftime('%s','now') * 1000);
+      PRAGMA user_version = 1;`);
     // v0.8 管理员可信设备：仅存公钥与一次性挑战，绝无私钥/生物识别数据。设备删除随账户级联。
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS admin_trusted_credentials (
@@ -247,7 +258,36 @@ export class Store {
     `);
   }
 
-  close() { this.db.close(); }
+  checkpoint() { try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;'); } catch { /* 退出收尾尽力而为 */ } }
+  close() { try { this.checkpoint(); } catch { /* ignore */ } this.db.close(); }
+
+  startGenerationJob({ id, conversationId, accountId, modelId, now }) {
+    try { this.db.prepare("INSERT INTO generation_jobs(id,conversation_id,account_id,model_id,status,created_at,updated_at) VALUES (?,?,?,?, 'running', ?, ?)").run(id, conversationId, accountId, modelId, now, now); return true; }
+    catch (err) { if (/UNIQUE|constraint/i.test(String(err?.message || err))) return false; throw err; }
+  }
+  updateGenerationJob(id, { content, reasoning, now = Date.now() }) {
+    this.db.prepare("UPDATE generation_jobs SET content = ?, reasoning = ?, updated_at = ? WHERE id = ? AND status = 'running'").run(content, reasoning, now, id);
+  }
+  finishGenerationJob(id, { status, finishReason = null, errorCode = null, errorMessage = null, messageId = null, now = Date.now() }) {
+    this.db.prepare('UPDATE generation_jobs SET status = ?, finish_reason = ?, error_code = ?, error_message = ?, message_id = ?, updated_at = ?, completed_at = ? WHERE id = ? AND status = ?').run(status, finishReason, errorCode, errorMessage, messageId, now, now, id, 'running');
+  }
+  /** 仅在新进程启动时调用：将 last known partial 转成可显示的中断助手消息；已完成/已停任务不动。 */
+  recoverInterruptedGenerations(now = Date.now()) {
+    const rows = this.db.prepare("SELECT * FROM generation_jobs WHERE status = 'running'").all(); const recovered = [];
+    for (const job of rows) {
+      const existing = this.db.prepare('SELECT id FROM messages WHERE conversation_id = ? AND role = ? AND created_at >= ? ORDER BY id DESC LIMIT 1').get(job.conversation_id, 'assistant', job.created_at);
+      let messageId = existing?.id || null;
+      if (!messageId) {
+        const conv = this.getConversation(job.conversation_id);
+        if (conv) {
+          messageId = this.addMessage({ conversationId: job.conversation_id, role: 'assistant', content: job.content || '', reasoning: job.reasoning || '', modelId: job.model_id, now, elapsedMs: Math.max(0, now - job.created_at), finishReason: 'interrupted', aborted: true, errorCode: 'host_restarted', errorMessage: '主机停止或重启，已保留中断前保存的部分回答；可重新生成。' });
+          this.updateConversation(job.conversation_id, { updatedAt: now }, now);
+        }
+      }
+      this.finishGenerationJob(job.id, { status: 'interrupted', finishReason: 'interrupted', errorCode: 'host_restarted', errorMessage: '主机停止或重启导致生成中断', messageId, now }); recovered.push(job.id);
+    }
+    return recovered;
+  }
 
   // ---------- accounts / invitations / sessions ----------
   getDefaultAdmin() {
