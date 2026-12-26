@@ -72,3 +72,11 @@ test('无头远程管理后台：默认仍拒绝非回环 Host；显式 allowRem
   const dir2 = path.join(TMP, 'remote-short'); fs.mkdirSync(dir2, { recursive: true }); gw = createGateway({ dataDir: dir2, env: { ...env, ADMIN_TOKEN: 'short-token' }, allowRemoteAdmin: true, logger: quiet }); addr = await gw.listen(0, '127.0.0.1');
   try { const status = await rawStatus(`http://127.0.0.1:${addr.port}/api/admin/overview`, { Host: 'nas.local:8787', 'X-Admin-Token': 'short-token' }); assert.equal(status, 403); } finally { await gw.close(); }
 });
+
+test('容器监听开关：普通网关仍拒绝0.0.0.0；仅显式FUFU_ALLOW_WILDCARD_BIND=1允许容器内全接口监听，宿主机发布仍由Compose限制回环', async () => {
+  const dir = path.join(TMP, 'wildcard'); fs.mkdirSync(dir, { recursive: true }); const baseEnv = { FUFU_SECRET_PROVIDER: 'file', JINSHAN_DISABLE_TAILSCALE: '1' };
+  let gw = createGateway({ dataDir: dir, env: baseEnv, logger: quiet });
+  try { await assert.rejects(() => gw.listen(0, '0.0.0.0'), /LAN 模式必须显式指定一个私有 IPv4/); } finally { await gw.close(); }
+  const dir2 = path.join(TMP, 'wildcard-allowed'); fs.mkdirSync(dir2, { recursive: true }); gw = createGateway({ dataDir: dir2, env: { ...baseEnv, FUFU_ALLOW_WILDCARD_BIND: '1' }, logger: quiet });
+  try { const addr = await gw.listen(0, '0.0.0.0'); assert.equal(addr.address, '0.0.0.0'); const ping = await fetch(`http://127.0.0.1:${addr.port}/api/ping`).then((r) => r.json()); assert.equal(ping.ok, true); } finally { await gw.close(); }
+});

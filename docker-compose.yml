@@ -20,6 +20,7 @@ services:
       FUFU_SECRET_PROVIDER: file
       # 高熵管理密钥保护远程后台；默认发布回环后由宿主机 Tailscale/SSH转发访问。
       FUFU_ADMIN_ALLOW_REMOTE: "1"
+      FUFU_ALLOW_WILDCARD_BIND: "1"
       FUFU_PUBLIC_URL: "${FUFU_PUBLIC_URL:-}"
       FUFU_ADMIN_URL: "${FUFU_ADMIN_URL:-http://127.0.0.1:8787}"
     volumes:

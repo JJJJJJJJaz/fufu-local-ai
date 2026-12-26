@@ -1651,7 +1651,10 @@ export function createGateway(options = {}) {
     server, config, store, dataDir, env, adminToken, adminTokenFile,
     async listen(port = 8787, host = '127.0.0.1') {
       const normalizedHost = String(host || '').replace(/^::ffff:/, '');
-      if (normalizedHost !== '127.0.0.1' && normalizedHost !== '::1') {
+      // 容器内必须监听所有网卡才能收到 Docker 端口转发，但只允许显式容器开关；宿主机默认仍发布到127.0.0.1。
+      // 普通 Windows/LAN 绑定仍禁止 0.0.0.0，且局域网绑定前仍强制改掉公开初始管理员密码。
+      const containerWildcard = normalizedHost === '0.0.0.0' && env.FUFU_ALLOW_WILDCARD_BIND === '1';
+      if (!containerWildcard && normalizedHost !== '127.0.0.1' && normalizedHost !== '::1') {
         if (!isPrivateLanIPv4(normalizedHost)) throw new Error('LAN 模式必须显式指定一个私有 IPv4 地址（10.x / 172.16–31.x / 192.168.x），不能绑定 0.0.0.0 或公网地址。');
         const admin = store.getDefaultAdmin();
         if (admin && admin.role === 'admin' && !admin.disabled_at && verifyPassword(DEFAULT_ADMIN_INITIAL_PASSWORD, admin.password_hash)) {

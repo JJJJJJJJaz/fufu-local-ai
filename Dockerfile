@@ -8,6 +8,7 @@ ENV NODE_ENV=production \
     APP_PORT=8787 \
     FUFU_SECRET_PROVIDER=file \
     FUFU_ADMIN_ALLOW_REMOTE=1 \
+    FUFU_ALLOW_WILDCARD_BIND=1 \
     NODE_OPTIONS=--disable-warning=ExperimentalWarning
 WORKDIR /opt/fufu
 COPY package.json server.mjs LICENSE README.md RELEASE_NOTES.md ./
