@@ -4,7 +4,9 @@
   "private": false,
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
-  "bin": { "fufu-host": "./bin/fufu-host.mjs" },
+  "bin": {
+    "fufu-host": "./bin/fufu-host.mjs"
+  },
   "description": "芙芙 · JAZ 的公开源代码非商业项目：自托管本地 AI 网页聊天网关",
   "engines": {
     "node": ">=22.5.0"
@@ -21,5 +23,12 @@
     "test:linux-host": "node tests/linux-host.test.mjs",
     "test:docker-config": "node tests/linux-deploy-config.test.mjs",
     "test:browser": "node tests/browser-check.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^7.1.2"
+  },
+  "dependencies": {
+    "proper-lockfile": "^4.1.2"
   }
 }

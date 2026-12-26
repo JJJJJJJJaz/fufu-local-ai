@@ -6,6 +6,7 @@ import os from 'node:os';
 import zlib from 'node:zlib';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
+import lockfile from 'proper-lockfile';
 import { execFileSync, execFile } from 'node:child_process';
 import { ConfigStore, APP_ID, APP_NAME, VERSION, randomId } from './src/config.mjs';
 import { Store, publicMessage, publicConversation } from './src/store.mjs';
@@ -205,10 +206,25 @@ export function probeTailscale({ fresh = false } = {}) {
   return value;
 }
 
+const heldInstanceLocks = new Map();
 export function createGateway(options = {}) {
   const env = options.env || process.env;
   const dataDir = path.resolve(options.dataDir || env.JINSHAN_DATA_DIR || path.join(ROOT, 'data'));
   const logger = options.logger || console;
+  // 单实例排他租约必须在任何配置、密钥、备份或SQLite读写之前获得；同进程多网关仅保留旧测试夹具的显式不同machineId兼容。
+  const machineMaterial = String(options.machineId || env.JINSHAN_MACHINE_ID || readMachineGuid());
+  const machineId = crypto.createHash('sha256').update(`jinshan-machine-v1|${machineMaterial}`).digest('hex').slice(0, 32);
+  const instanceLockOwner = randomId('owner', 12); let releaseInstanceLock = null; let fixtureSecondary = false;
+  fs.mkdirSync(dataDir, { recursive: true });
+  const held = heldInstanceLocks.get(dataDir);
+  if (held) {
+    if (held.machineId !== machineId) fixtureSecondary = true;
+    else { const err = new Error('该数据目录已有另一个芙芙主机实例在运行；请先停止旧实例，不能两个进程共享同一数据库。'); err.code = 'gateway_already_running'; throw err; }
+  } else {
+    try { releaseInstanceLock = lockfile.lockSync(path.join(dataDir, 'gateway.instance'), { realpath: false, stale: Math.max(5000, Number(env.FUFU_INSTANCE_LOCK_STALE_MS) || 30000), update: Math.max(1000, Number(env.FUFU_INSTANCE_LOCK_UPDATE_MS) || 5000), retries: 0 }); heldInstanceLocks.set(dataDir, { machineId, ownerId: instanceLockOwner, release: releaseInstanceLock }); }
+    catch (err) { if (err?.code === 'ELOCKED') { const e = new Error('该数据目录已有另一个芙芙主机实例在运行；请先停止旧实例，不能两个进程共享同一数据库。'); e.code = 'gateway_already_running'; throw e; } throw err; }
+    try { fs.writeFileSync(path.join(dataDir, 'gateway.lock'), JSON.stringify({ pid: process.pid, ownerId: instanceLockOwner, machineId, startedAt: new Date().toISOString(), port: null }, null, 2) + '\n', 'utf8'); } catch { /* 状态文件仅信息性，权威锁为 proper-lockfile 目录租约 */ }
+  }
   const staticDir = options.staticDir || PUBLIC_DIR;
   const onRestoreRequested = typeof options.onRestoreRequested === 'function' ? options.onRestoreRequested : null;
   let guiRestoreBusy = false;
@@ -223,7 +239,6 @@ export function createGateway(options = {}) {
     while (Date.now() < deadline) { const live = new Set(activeGenerations.values()); if (!targets.some((entry) => live.has(entry))) return; await new Promise((resolve) => setTimeout(resolve, 15)); }
   }
   let shuttingDown = false;
-  let gatewayLockOwner = null;
   const instanceOwnerId = randomId('instance', 10);
   const jobLeaseMs = Math.max(3000, Number(env.FUFU_JOB_LEASE_MS) || 30000);
   const leaseInterval = setInterval(() => { try { const now = Date.now(); store.renewGenerationLeases(instanceOwnerId, now, now + jobLeaseMs); const expired = store.recoverInterruptedGenerations(now, instanceOwnerId); if (expired.length) logger.warn?.('[fufu] expired owner generation leases recovered:', expired.length); } catch (err) { logger.warn?.('[fufu] generation lease watchdog failed:', err?.message || err); } }, Math.max(1000, Math.min(Math.floor(jobLeaseMs / 2), Number(env.FUFU_JOB_LEASE_RENEW_MS) || 5000))); leaseInterval.unref?.();
@@ -288,8 +303,6 @@ export function createGateway(options = {}) {
   }
   writeVersionMarker(dataDir, VERSION);
   const startedAt = Date.now();
-  const machineMaterial = String(options.machineId || env.JINSHAN_MACHINE_ID || readMachineGuid());
-  const machineId = crypto.createHash('sha256').update(`jinshan-machine-v1|${machineMaterial}`).digest('hex').slice(0, 32);
   const logError = (...args) => { if (typeof logger.error === 'function') logger.error(...args); };
   const injectableTailscaleProbe = typeof options.tailscaleProbe === 'function' ? options.tailscaleProbe : null;
   const tailscaleDisabled = !!(options.disableTailscale || env.JINSHAN_DISABLE_TAILSCALE === '1');
@@ -879,12 +892,17 @@ export function createGateway(options = {}) {
     m = /^\/api\/conversations\/([A-Za-z0-9_]+)\/memory$/.exec(pathname);
     if (m && (method === 'POST' || method === 'DELETE')) {
       const session = authSession(req); const conv = requireOwnedConversation(m[1], session.account.id);
-      if (activeGenerations.has(conv.id)) throw new HttpError(409, 'memory_busy', '这段对话正在生成或整理记忆，请停止或等待完成后再编辑摘要。');
-      const now = Date.now(); let action; let nextSummary = ''; let oldSummary = conv.summary || '';
+      let incomingMemoryBody = null;
       if (method === 'POST') {
-        const body = await readJson(req, 160000);
-        if (typeof body.summary !== 'string') throw new HttpError(400, 'invalid_memory_summary', '摘要必须是文本。');
-        nextSummary = body.summary.trim();
+        incomingMemoryBody = await readJson(req, 160000);
+        if (typeof incomingMemoryBody.summary !== 'string') throw new HttpError(400, 'invalid_memory_summary', '摘要必须是文本。');
+        const candidateSummary = incomingMemoryBody.summary.trim();
+        if (candidateSummary.length > 32000) throw new HttpError(413, 'memory_summary_too_long', '摘要过长，请控制在 32000 字符以内。');
+      }
+      // 必须在所有 await 之后重新检查活跃任务；检查通过后到同步写库之间不得再 await，避免慢请求体覆盖刚开始的生成。
+      if (activeGenerations.has(conv.id)) throw new HttpError(409, 'memory_busy', '这段对话正在生成或整理记忆，请停止或等待完成后再编辑摘要。');
+      const now = Date.now(); let action; let nextSummary = incomingMemoryBody ? incomingMemoryBody.summary.trim() : ''; let oldSummary = conv.summary || '';
+      if (method === 'POST') {
         if (nextSummary.length > 32000) throw new HttpError(413, 'memory_summary_too_long', '摘要过长，请控制在 32000 字符以内。');
         if (nextSummary) { store.setConversationMemory(conv.id, { summary: nextSummary, summaryTokens: estimateTokens(nextSummary), now }); action = 'conversation.memory.edited'; }
         else { store.clearConversationMemory(conv.id, { now }); action = 'conversation.memory.cleared'; }
@@ -1845,23 +1863,8 @@ export function createGateway(options = {}) {
         server.once('listening', onListening);
         server.listen(port, host);
       });
-      // 单实例租约：同一 dataDir + 同一 machineId 同时只允许一个活实例；崩溃/PID不存在的陈旧锁可自动回收。
-      const lockFile = path.join(dataDir, 'gateway.lock'); const ownerId = randomId('owner', 12);
-      const acquire = () => {
-        try { const fd = fs.openSync(lockFile, 'wx'); try { fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, ownerId, machineId, startedAt: new Date().toISOString(), port: server.address()?.port || port }, null, 2) + '\n', 'utf8'); } finally { fs.closeSync(fd); } return true; }
-        catch (err) {
-          if (err?.code !== 'EEXIST') throw err;
-          let old = null; try { old = JSON.parse(fs.readFileSync(lockFile, 'utf8')); } catch { /* 损坏锁按陈旧处理 */ }
-          if (old?.pid && old.pid !== process.pid) { let alive = false; try { process.kill(old.pid, 0); alive = true; } catch (probe) { alive = probe?.code === 'EPERM'; } if (alive && (!old.machineId || old.machineId === machineId)) return false; }
-          if (old?.pid === process.pid && old?.machineId === machineId) return false;
-          // 同进程、不同 machineId 仅用于测试夹具（同一 SQLite 模拟两台电脑），允许覆盖；真实独立进程不适用。
-          if (old?.pid === process.pid && old?.machineId && old.machineId !== machineId) { fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, ownerId, machineId, startedAt: new Date().toISOString(), port: server.address()?.port || port }, null, 2) + '\n', 'utf8'); return true; }
-          try { fs.unlinkSync(lockFile); } catch { /* 另一个启动者可能已回收 */ }
-          const fd = fs.openSync(lockFile, 'wx'); try { fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, ownerId, machineId, startedAt: new Date().toISOString(), port: server.address()?.port || port }, null, 2) + '\n', 'utf8'); } finally { fs.closeSync(fd); } return true;
-        }
-      };
-      if (!acquire()) { await new Promise((resolve) => server.close(() => resolve())); const err = new Error('该数据目录已有另一个芙芙主机实例在运行；请先停止旧实例，不能两个进程共享同一数据库。'); err.code = 'gateway_already_running'; throw err; }
-      gatewayLockOwner = ownerId;
+      // 权威实例租约已在构造最前面获得；这里只更新信息性状态文件的端口。
+      if (!fixtureSecondary) { try { fs.writeFileSync(path.join(dataDir, 'gateway.lock'), JSON.stringify({ pid: process.pid, ownerId: instanceLockOwner, machineId, startedAt: new Date().toISOString(), port: server.address()?.port || port }, null, 2) + '\n', 'utf8'); } catch { /* ignore */ } }
       return server.address();
     },
     async close() {
@@ -1881,7 +1884,8 @@ export function createGateway(options = {}) {
       clearInterval(leaseInterval);
       try { server.closeAllConnections?.(); } catch { /* ignore */ }
       await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 500))]);
-      try { if (gatewayLockOwner && JSON.parse(fs.readFileSync(path.join(dataDir, 'gateway.lock'), 'utf8')).ownerId === gatewayLockOwner) fs.unlinkSync(path.join(dataDir, 'gateway.lock')); } catch { /* ignore */ }
+      try { if (!fixtureSecondary && JSON.parse(fs.readFileSync(path.join(dataDir, 'gateway.lock'), 'utf8')).ownerId === instanceLockOwner) fs.unlinkSync(path.join(dataDir, 'gateway.lock')); } catch { /* ignore */ }
+      if (releaseInstanceLock) { try { releaseInstanceLock(); } catch { /* ignore */ } if (heldInstanceLocks.get(dataDir)?.ownerId === instanceLockOwner) heldInstanceLocks.delete(dataDir); releaseInstanceLock = null; }
       store.close();
     }
   };
