@@ -252,7 +252,6 @@ export function createGateway(options = {}) {
   const getTailscale = (opts = {}) => tailscaleDisabled
     ? { available: false, online: false, dnsName: '', url: '', backendState: 'Disabled', funnelActive: false, funnelTarget: '' }
     : injectableTailscaleProbe ? injectableTailscaleProbe(opts) : probeTailscale(opts);
-  function publicFunnelActive() { try { return !!getTailscale({ fresh: true }).funnelActive; } catch { return true; } }
   let recoveryPepperCache = null;
   /** 恢复码 v2 的独立 HMAC-SHA256 pepper：随机 256 位，DPAPI(CurrentUser) 保护存于原数据目录，不进入数据库或备份。 */
   function recoveryPepper({ create = false } = {}) {
@@ -318,11 +317,6 @@ export function createGateway(options = {}) {
       id: row.account_id, username: row.account_username, role: row.account_role,
       created_at: row.account_created_at, last_login_at: row.account_last_login_at, disabled_at: row.account_disabled_at
     };
-    // 公网 Funnel 实际激活时（包括管理员从外部 CLI 开启）：管理员账户的网页/手机登录必须已启用 TOTP。
-    // 本机桌面控制台走独立管理密钥，不受此限制，可用来关闭 Funnel 或重置密码恢复账户。
-    if (publicFunnelActive() && account.role === 'admin' && !store.getAccount(account.id)?.totp_enabled_at) {
-      throw new HttpError(403, 'public_funnel_totp_required', 'Tailscale Funnel 正处于公网开放状态，管理员账户必须先启用 TOTP。请先在电脑本机关闭 Funnel，再在手机登录并绑定验证器后重新开启。');
-    }
     return {
       account: publicAccount(account),
       device: { id: row.id, name: row.device_name, createdAt: row.device_created_at },
@@ -528,11 +522,6 @@ export function createGateway(options = {}) {
           store.addEvent({ deviceId: null, type: 'account.totp_login_failed', level: 'warn', message: `账户「${account.username}」的两步验证未通过`, data: { accountId: account.id } });
           throw new HttpError(401, 'totp_invalid', '两步验证码不正确、已过期或已使用；也可输入一次性恢复码。');
         }
-      }
-      // 公网 Funnel 强制管理员 MFA：手动 CLI 开启也在此被实际状态拦截，不能靠旧会话或仅密码继续使用。
-      if (publicFunnelActive() && account.role === 'admin' && !account.totp_enabled_at) {
-        failLogin();
-        throw new HttpError(403, 'public_funnel_totp_required', 'Funnel 正处于公网开放状态，管理员必须先启用 TOTP。请先在电脑本机关闭 Funnel，登录手机绑定验证器后再开启。');
       }
       store.clearRateLimit(accountBucket, Date.now());
       const now = Date.now();
@@ -1317,10 +1306,6 @@ export function createGateway(options = {}) {
         }
         if (body.acknowledgePublicRisk !== true) {
           throw new HttpError(400, 'public_risk_ack_required', 'Funnel 会把登录入口开放给整个互联网，请明确确认风险后再开启。');
-        }
-        const adminsWithoutTotp = Number(store.db.prepare("SELECT COUNT(*) AS n FROM accounts WHERE role = 'admin' AND disabled_at IS NULL AND totp_enabled_at IS NULL").get().n);
-        if (adminsWithoutTotp > 0) {
-          throw new HttpError(403, 'public_funnel_totp_required', '公网 Funnel 要求所有可用管理员先启用 TOTP 两步验证。请先在私有网络/本机登录管理员账户完成绑定，再开启公网入口。');
         }
         const before = getTailscale();
         if (!before.available) throw new HttpError(503, 'tailscale_unavailable', '没有在电脑上检测到 Tailscale，请先安装并登录电脑端 Tailscale。');

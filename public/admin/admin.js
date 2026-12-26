@@ -797,7 +797,7 @@ function settingsHtml() {
   const ov = state.overview;
   const ts = ov.tailscale || {};
   const defaultPwdPending = !!ov.onboarding?.defaultAdminPending;
-  const publicMfaPending = Number(ov.onboarding?.adminsWithoutTotp || 0) > 0;
+  // v0.7.1 便捷模式：TOTP 为可选增强，不再强制管理员绑定。
   const publicUrl = ov.server.publicUrl || '';
   const funnelCmd = `tailscale funnel --bg http://127.0.0.1:${location.port || '8787'}`;
   return `<div class="page-fade">
@@ -827,9 +827,9 @@ function settingsHtml() {
           <div class="funnel-controls">
             ${ts.funnelActive
               ? `<button class="btn danger-ghost" type="button" data-action="funnel-toggle" data-enable="0" ${state.funnelBusy ? 'disabled' : ''}>${ICON.x}${state.funnelBusy ? '正在关闭…' : '一键关闭公网入口'}</button>`
-              : `<button class="btn primary" type="button" data-action="funnel-toggle" data-enable="1" ${(!ts.available || !ts.online || state.funnelBusy || defaultPwdPending || publicMfaPending) ? 'disabled' : ''}>${ICON.spark}${state.funnelBusy ? '正在开启…' : '一键开启 Funnel（高风险）'}</button>`}
+              : `<button class="btn primary" type="button" data-action="funnel-toggle" data-enable="1" ${(!ts.available || !ts.online || state.funnelBusy || defaultPwdPending) ? 'disabled' : ''}>${ICON.spark}${state.funnelBusy ? '正在开启…' : '一键开启 Funnel（高风险）'}</button>`}
             <button class="btn ghost" type="button" data-action="refresh-data" ${state.funnelBusy ? 'disabled' : ''}>${ICON.refresh}刷新状态</button>
-            <span class="funnel-control-note">${publicMfaPending ? `有 ${Number(ov.onboarding.adminsWithoutTotp)} 个可用管理员尚未绑定 TOTP，公网 Funnel 被禁止开启。现有手机登录会话也会被网关拒绝；请先在私有网络/本机关闭 Funnel，用手机「设置 → 账户安全」绑定验证器。` : state.funnelBusy ? '正在执行 Tailscale 命令，请稍候…' : ts.funnelActive ? '公网 Funnel 已生效：服务端实际检测到 Funnel 激活时，未绑定 TOTP 的管理员网页/手机会话会被拒绝，即使是通过外部 CLI 开启。关闭后公网立即不可访问；本机控制台独立管理密钥不受影响。' : (ts.available && ts.online ? '公网模式要求所有可用管理员已启用 TOTP。此按钮会先校验，再由电脑端执行 Tailscale；手动 CLI 开启也会被服务端实际状态检查拦截。' : '需要电脑上的 Tailscale 在线后才能一键开启。')}</span>
+            <span class="funnel-control-note">${state.funnelBusy ? '正在执行 Tailscale 命令，请稍候…' : ts.funnelActive ? '关闭后公网立即不可访问；本机控制台独立管理密钥不受影响。当前为便捷模式：TOTP 是可选增强，未强制管理员绑定；请确保管理员密码足够强且不与其他服务复用。' : (ts.available && ts.online ? '由电脑端执行 Tailscale 开启公网 HTTPS 入口；便捷模式不要求验证器，但请先确认已修改公开初始密码并了解公网风险。可随时在手机设置中自行启用可选的 TOTP。' : '需要电脑上的 Tailscale 在线后才能一键开启。')}</span>
           </div>
           <ol class="setup-steps">
             <li><span class="step-no">1</span><span><b>只在电脑上</b>安装并登录 Tailscale（手机端不需要安装）。保持电脑上的 Tailscale 运行。</span></li>

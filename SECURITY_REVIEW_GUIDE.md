@@ -1,4 +1,4 @@
-# 芙芙安全实现审阅指南（v0.7.0）
+# 芙芙安全实现审阅指南（v0.7.1）
 
 这是一份给外部安全研究者的**阅读地图与验证入口**，不是第三方审计报告。维护者欢迎针对下列边界提交私密漏洞报告；请勿用真实用户数据、生产密钥或未授权系统做测试。
 
@@ -26,13 +26,12 @@
 5. 轮换/关闭同时要求当前密码和有效 TOTP 或未用恢复码；轮换后旧恢复码立即失效。管理员密码重置清 TOTP、恢复码并撤销旧会话，是设计内恢复通道。
 6. 已登录 Bearer 在启用后不自动撤销；不要在威胁模型中假设启用 TOTP 会踢掉已窃取会话。
 
-### Funnel 实际状态强制
+### Funnel 便捷模式边界（v0.7.1）
 
-- 网关每次手机 API 鉴权检查 Tailscale 实际 `funnelActive`（最多约1秒缓存）；管理员账户未启用 TOTP 时，公有 Funnel 激活会拒绝现有 Bearer 与新密码登录，即使管理员绕过应用用 `tailscale funnel` CLI 开启。
-- `/api/admin/funnel enable` 需非默认管理员密码、全部可用管理员 TOTP、显式风险确认；本机桌面控制台使用独立管理密钥与本机 Host/真实对端限制，保持可用来关闭 Funnel 或重置密码。
-- 本版策略强制的是**管理员** TOTP；普通用户默认不强制，公网不应被视为对所有账户都有多因素。不得将手机 App 原生外壳或其他管理员 API 视为已做 TOTP。
-- Funnel 流量经本机 Tailscale daemon 时 socket peer 可能是回环；`rateSource` 仅对回环 peer 解析 `X-Forwarded-For`，从右向左取第一个非回环合法 IP，忽略左侧客户端可伪造项。LAN/直连 peer 忽略该头。需要在真实 Funnel/Tailscale 版本上验证其 XFF 追加语义；若代理不追加真实来源，该假设需重新评审。
-
+- v0.7.0 曾用实际 Funnel 状态强制管理员 TOTP，v0.7.1 因个人/家庭单用户实际门槛过高已撤回：`public_funnel_totp_required` 不再用于登录/鉴权，应用内开启不要求 adminsWithoutTotp=0。
+- 保留：默认管理员公开初始密码未改不得开启 Funnel；明确风险确认；持久化限速；邀请码；可选 TOTP。公网入口仍对互联网可见，无 MFA 的管理员密码泄露/钓鱼是明示剩余风险。
+- `/api/admin/*` 仍限本机 Host/真实对端与独立管理密钥；手机 Bearer/TOTP 不保护该本机恢复通道。
+- 审阅时不要继续假设公网必须 MFA；这是有意产品取舍。偏好强私密隔离应关闭 Funnel 用可信私有网络，或自行启用可选 TOTP。
 ### 限速
 
 - SQLite `rate_limits(key,count,reset_at)` 跨重启累计；键为实例域+scope+值的 SHA-256，DB 不存原始用户名/IP。
@@ -63,7 +62,7 @@ node tests/totp-browser.mjs
 node tests/gui-restore.test.mjs
 ```
 
-证据入口：GitHub Actions（push 可见运行历史）、各 Release 的 `SHA256SUMS.txt`、[SECURITY.md](SECURITY.md)、[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)、[docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md)。v0.7.0 记录后端测试数与浏览器数见 RELEASE_NOTES；托管 CI 通过只表示这些自动化检查通过，不等于独立渗透测试。
+证据入口：GitHub Actions（push 可见运行历史）、各 Release 的 `SHA256SUMS.txt`、[SECURITY.md](SECURITY.md)、[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)、[docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md)。v0.7.1 记录后端测试数61与浏览器数55见 RELEASE_NOTES；托管 CI 通过只表示这些自动化检查通过，不等于独立渗透测试。
 
 ## 报告方式
 

@@ -34,19 +34,19 @@ test('手机更新发布器：校验真实大小/SHA-256、拒绝降级与同版
   const again = publishMobileUpdate(dataDir, v2);
   assert.equal(again.publishedAt, published2.publishedAt, '相同版本/相同 APK 重发应幂等');
 
-  const badHash = fixture(path.join(dir, 'bad'), 3, '0.7.0', 0x44);
+  const badHash = fixture(path.join(dir, 'bad'), 3, '0.7.1', 0x44);
   badHash.meta.apkSha256 = '0'.repeat(64);
   assert.throws(() => publishMobileUpdate(dataDir, badHash), /SHA-256 与构建信息不一致/);
-  const badSize = fixture(path.join(dir, 'badsize'), 3, '0.7.0', 0x45); badSize.meta.apkSize += 1;
+  const badSize = fixture(path.join(dir, 'badsize'), 3, '0.7.1', 0x45); badSize.meta.apkSize += 1;
   assert.throws(() => publishMobileUpdate(dataDir, badSize), /APK 大小不符/);
   const downgrade = fixture(path.join(dir, 'old'), 1, '0.1.0', 0x31);
   assert.throws(() => publishMobileUpdate(dataDir, downgrade), /拒绝降级/);
-  const sameCodeDifferent = fixture(path.join(dir, 'conflict'), 2, '0.7.0', 0x77);
+  const sameCodeDifferent = fixture(path.join(dir, 'conflict'), 2, '0.7.1', 0x77);
   assert.throws(() => publishMobileUpdate(dataDir, sameCodeDifferent), /同 versionCode 的 APK 哈希不同/);
   assert.equal(readMobileUpdate(dataDir).apkSha256, v2.meta.apkSha256, '拒绝发布时现有版本不能被破坏');
   assert.throws(() => publishMobileUpdate(dataDir, { apkPath: v2.apk, meta: { ...v2.meta, signed: false } }), /拒绝发布未签名/);
 
-  const v3 = fixture(path.join(dir, 'v3'), 3, '0.7.0', 0x55);
+  const v3 = fixture(path.join(dir, 'v3'), 3, '0.7.1', 0x55);
   const published3 = publishMobileUpdate(dataDir, v3);
   assert.equal(published3.versionCode, 3);
   assert.deepEqual(fs.readFileSync(mobileUpdatePaths(dataDir).apk), fs.readFileSync(v3.apk), '升级应替换旧 APK');
@@ -70,7 +70,7 @@ test('网关公开手机更新接口：无需登录返回清单，下载字节/�
   try {
     let r = await fetch(base + '/api/mobile/update');
     assert.equal(r.status, 200);
-    assert.deepEqual(await r.json(), { ok: true, serverVersion: '0.7.0', update: null });
+    assert.deepEqual(await r.json(), { ok: true, serverVersion: '0.7.1', update: null });
     assert.equal((await fetch(base + '/api/mobile/apk')).status, 404);
     const v2 = fixture(path.join(dir, 'v2'), 2, '0.1.1', 0x5a);
     const published = publishMobileUpdate(dataDir, v2);
@@ -78,7 +78,7 @@ test('网关公开手机更新接口：无需登录返回清单，下载字节/�
     assert.equal(manifestRes.status, 200);
     assert.equal(manifestRes.headers.get('cache-control'), 'no-store');
     const manifest = await manifestRes.json();
-    assert.equal(manifest.ok, true); assert.equal(manifest.serverVersion, '0.7.0');
+    assert.equal(manifest.ok, true); assert.equal(manifest.serverVersion, '0.7.1');
     assert.equal(manifest.update.package, 'ai.fufu.mobile'); assert.equal(manifest.update.versionCode, 2); assert.equal(manifest.update.versionName, '0.1.1');
     assert.equal(manifest.update.artifact, 'Fufu-Mobile-0.1.1.apk'); assert.equal(manifest.update.apkUrl, '/api/mobile/apk');
     assert.equal(manifest.update.apkSha256, published.apkSha256); assert.equal(manifest.update.desktopVersion, '0.1.0');

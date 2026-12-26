@@ -16,7 +16,7 @@ test.after(() => { try { fs.rmSync(TMP, { recursive: true, force: true }); } cat
 const fakeTs = (active = false) => ({ available: true, online: true, dnsName: 'review-test.ts.net', url: 'https://review-test.ts.net', backendState: 'Running', funnelActive: active, funnelTarget: active ? 'http://127.0.0.1:8787' : '' });
 const jsonHeaders = { 'Content-Type': 'application/json' };
 
-test('实际 Funnel 状态强制管理员 TOTP：私有网络先取得会话，外部 CLI 激活后旧 Bearer 与新密码登录均被拒绝；本机控制台不受影响；TOTP 启用后公网登录通过', async () => {
+test('v0.7.1 便捷模式：实际 Funnel 激活不再强制管理员 TOTP，已有会话与密码登录均保持可用；TOTP 仍是可选增强，启用后按需挑战', async () => {
   const dataDir = path.join(TMP, 'funnel'); fs.mkdirSync(dataDir, { recursive: true });
   const ts = { value: fakeTs(false) };
   const gw = createGateway({ dataDir, env: {}, logger: quiet, tailscaleProbe: () => ts.value });
@@ -25,26 +25,21 @@ test('实际 Funnel 状态强制管理员 TOTP：私有网络先取得会话，�
   try {
     const first = await login('admin123456'); assert.equal(first.status, 200); const firstData = await first.json(); const ownerId = firstData.account.id;
     const auth = { Authorization: `Bearer ${firstData.token}`, ...jsonHeaders }; const admin = { 'X-Admin-Token': gw.adminToken, ...jsonHeaders };
-    assert.equal((await fetch(base + '/api/me', { headers: auth })).status, 200, '私有状态旧会话可用');
-    // 改掉公开初始密码后，应用的 Funnel enable 仍要求管理员 TOTP。
+    assert.equal((await fetch(base + '/api/me', { headers: auth })).status, 200, '私有状态会话可用');
     gw.store.updateAccountPassword(ownerId, hashPassword('StrongReviewPassword-2026'), Date.now());
-    let r = await fetch(base + '/api/admin/funnel', { method: 'POST', headers: admin, body: JSON.stringify({ action: 'enable', acknowledgePublicRisk: true }) });
-    assert.equal(r.status, 403); assert.equal((await r.json()).error.type, 'public_funnel_totp_required', '应用内开启前硬门槛');
-    // 模拟管理员绕过应用，用外部 Tailscale CLI 打开 Funnel：网关在请求时按实际状态拒绝无 MFA 管理员。
+    // Funnel 实际激活（包括通过 CLI）：v0.7.1 不强制管理员 TOTP；强管理员密码 + 邀请码 + 持久化限速继续生效。
     ts.value = fakeTs(true);
-    r = await fetch(base + '/api/me', { headers: auth }); assert.equal(r.status, 403, '已有的无 TOTP 管理员 Bearer 会话不再可用'); assert.equal((await r.json()).error.type, 'public_funnel_totp_required');
-    r = await fetch(base + '/api/account/totp/setup', { method: 'POST', headers: auth, body: JSON.stringify({ currentPassword: 'StrongReviewPassword-2026' }) }); assert.equal(r.status, 403, '公网激活时不能在无 MFA 会话中绑定');
-    r = await login('StrongReviewPassword-2026'); assert.equal(r.status, 403); assert.equal((await r.json()).error.type, 'public_funnel_totp_required');
-    assert.equal((await fetch(base + '/api/admin/overview', { headers: admin })).status, 200, '本机独立管理密钥仍可查看并关闭 Funnel');
+    assert.equal((await fetch(base + '/api/me', { headers: auth })).status, 200, '已有管理员 Bearer 会话不被强制 TOTP 拦截');
+    let r = await login('StrongReviewPassword-2026'); assert.equal(r.status, 200, '公网便捷模式仅强密码即可登录，无需安装验证器'); assert.ok((await r.json()).token);
+    assert.equal((await fetch(base + '/api/admin/overview', { headers: admin })).status, 200, '本机独立管理密钥仍可查看概览');
     const ov = await fetch(base + '/api/admin/overview', { headers: admin }).then((x) => x.json()); assert.equal(ov.onboarding.adminsWithoutTotp, 1);
-    // 关闭公网后同一账户可绑定 TOTP；启用后即使外部 CLI 再次打开，实际状态检查放行带第二因素登录。
-    ts.value = fakeTs(false);
+    // TOTP 可选：即使在便捷公网状态也能自行绑定；一旦账户启用，后续登录仍按原有 TOTP 规则要求第二因素。
     const setup = await fetch(base + '/api/account/totp/setup', { method: 'POST', headers: auth, body: JSON.stringify({ currentPassword: 'StrongReviewPassword-2026' }) }).then((x) => x.json());
     assert.equal((await fetch(base + '/api/account/totp/enable', { method: 'POST', headers: auth, body: JSON.stringify({ code: totpAt(setup.secret, Date.now()) }) })).status, 200);
-    ts.value = fakeTs(true);
-    assert.equal((await fetch(base + '/api/me', { headers: auth })).status, 200, '已启用 TOTP 的管理员现有会话可通过实际状态检查');
+    assert.equal((await fetch(base + '/api/me', { headers: auth })).status, 200, '启用后现有会话保持登录');
+    r = await login('StrongReviewPassword-2026'); assert.equal(r.status, 401); assert.equal((await r.json()).error.type, 'totp_required', '主动启用后缺少验证码仍是挑战');
     const next = Number(gw.store.getAccount(ownerId).totp_last_counter) + 1;
-    const second = await login('StrongReviewPassword-2026', hotp(setup.secret, next)); assert.equal(second.status, 200, '公网下密码+有效TOTP可登录');
+    const second = await login('StrongReviewPassword-2026', hotp(setup.secret, next)); assert.equal(second.status, 200, '主动启用 TOTP 后密码+有效验证码可登录');
     const ov2 = await fetch(base + '/api/admin/overview', { headers: admin }).then((x) => x.json()); assert.equal(ov2.onboarding.adminsWithoutTotp, 0);
   } finally { await gw.close(); }
 });
