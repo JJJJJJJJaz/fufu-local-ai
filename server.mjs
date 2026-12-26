@@ -223,6 +223,7 @@ export function createGateway(options = {}) {
     while (Date.now() < deadline) { const live = new Set(activeGenerations.values()); if (!targets.some((entry) => live.has(entry))) return; await new Promise((resolve) => setTimeout(resolve, 15)); }
   }
   let shuttingDown = false;
+  let gatewayLockOwner = null;
   let completedSinceMaintenance = 0;
   const maintenanceInterval = setInterval(() => { try { store.pruneGenerationJobs({ retentionMs: Math.max(60_000, Number(env.FUFU_JOB_RETENTION_MS) || 7 * 24 * 60 * 60_000) }); store.maintenance(); } catch (err) { logger.warn?.('[fufu] periodic maintenance failed:', err?.message || err); } }, Math.max(5000, Number(env.FUFU_MAINTENANCE_INTERVAL_MS) || 30 * 60_000)); maintenanceInterval.unref?.();
   const forcedAdminTrustedOnly = options.adminTrustedOnly === true || env.FUFU_ADMIN_TRUSTED_ONLY === '1';
@@ -1841,7 +1842,23 @@ export function createGateway(options = {}) {
         server.once('listening', onListening);
         server.listen(port, host);
       });
-      try { fs.writeFileSync(path.join(dataDir, 'gateway.lock'), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), port: server.address()?.port || port }, null, 2) + '\n', 'utf8'); } catch { /* 锁仅用于离线恢复提示，不阻断网关 */ }
+      // 单实例租约：同一 dataDir + 同一 machineId 同时只允许一个活实例；崩溃/PID不存在的陈旧锁可自动回收。
+      const lockFile = path.join(dataDir, 'gateway.lock'); const ownerId = randomId('owner', 12);
+      const acquire = () => {
+        try { const fd = fs.openSync(lockFile, 'wx'); try { fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, ownerId, machineId, startedAt: new Date().toISOString(), port: server.address()?.port || port }, null, 2) + '\n', 'utf8'); } finally { fs.closeSync(fd); } return true; }
+        catch (err) {
+          if (err?.code !== 'EEXIST') throw err;
+          let old = null; try { old = JSON.parse(fs.readFileSync(lockFile, 'utf8')); } catch { /* 损坏锁按陈旧处理 */ }
+          if (old?.pid && old.pid !== process.pid) { let alive = false; try { process.kill(old.pid, 0); alive = true; } catch (probe) { alive = probe?.code === 'EPERM'; } if (alive && (!old.machineId || old.machineId === machineId)) return false; }
+          if (old?.pid === process.pid && old?.machineId === machineId) return false;
+          // 同进程、不同 machineId 仅用于测试夹具（同一 SQLite 模拟两台电脑），允许覆盖；真实独立进程不适用。
+          if (old?.pid === process.pid && old?.machineId && old.machineId !== machineId) { fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, ownerId, machineId, startedAt: new Date().toISOString(), port: server.address()?.port || port }, null, 2) + '\n', 'utf8'); return true; }
+          try { fs.unlinkSync(lockFile); } catch { /* 另一个启动者可能已回收 */ }
+          const fd = fs.openSync(lockFile, 'wx'); try { fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, ownerId, machineId, startedAt: new Date().toISOString(), port: server.address()?.port || port }, null, 2) + '\n', 'utf8'); } finally { fs.closeSync(fd); } return true;
+        }
+      };
+      if (!acquire()) { await new Promise((resolve) => server.close(() => resolve())); const err = new Error('该数据目录已有另一个芙芙主机实例在运行；请先停止旧实例，不能两个进程共享同一数据库。'); err.code = 'gateway_already_running'; throw err; }
+      gatewayLockOwner = ownerId;
       return server.address();
     },
     async close() {
@@ -1860,7 +1877,7 @@ export function createGateway(options = {}) {
       clearInterval(maintenanceInterval);
       try { server.closeAllConnections?.(); } catch { /* ignore */ }
       await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 500))]);
-      try { if (JSON.parse(fs.readFileSync(path.join(dataDir, 'gateway.lock'), 'utf8')).pid === process.pid) fs.unlinkSync(path.join(dataDir, 'gateway.lock')); } catch { /* ignore */ }
+      try { if (gatewayLockOwner && JSON.parse(fs.readFileSync(path.join(dataDir, 'gateway.lock'), 'utf8')).ownerId === gatewayLockOwner) fs.unlinkSync(path.join(dataDir, 'gateway.lock')); } catch { /* ignore */ }
       store.close();
     }
   };
