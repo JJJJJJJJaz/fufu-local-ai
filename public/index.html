@@ -51,13 +51,13 @@
           <input id="authTotpCode" name="totpCode" type="text" inputmode="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="32" placeholder="123456 或 XXXX-XXXX-XXXX">
         </div>
         <div id="authRegisterFields" class="auth-register-fields" hidden>
-          <label for="authPasswordConfirm">确认密码</label>
+          <label id="authPasswordConfirmLabel" for="authPasswordConfirm">确认密码</label>
           <input id="authPasswordConfirm" name="passwordConfirm" type="password" maxlength="72" autocomplete="new-password" placeholder="再次输入密码（至少 8 位）">
-          <label for="authInvite">邀请码 <em>仅本机有效，一次性使用</em></label>
+          <label id="authInviteLabel" for="authInvite">邀请码 <em>仅本机有效，一次性使用</em></label>
           <input id="authInvite" name="inviteCode" type="text" inputmode="text" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="16" placeholder="XXXX-XXXX-XXXX">
           <p class="auth-hint">邀请码只能由电脑端或手机端管理员账户在本机生成，不能跨电脑使用。</p>
         </div>
-        <label for="authDeviceName">给这台设备起个名字</label>
+        <label id="authDeviceNameLabel" for="authDeviceName">给这台设备起个名字</label>
         <input id="authDeviceName" name="deviceName" type="text" maxlength="40" autocomplete="off" placeholder="我的手机浏览器">
         <p id="authError" class="form-error" role="alert" hidden></p>
         <button id="authSubmit" class="primary-button" type="submit">登录并同步记录</button>
@@ -407,7 +407,7 @@
       </div>
       <button id="unpairBtn" class="danger-button" type="button">退出当前账户</button>
     </div>
-<p class="settings-version">芙芙 · 本地 AI 随身版 <span id="settingsVersion">v0.9.1</span></p>
+<p class="settings-version">芙芙 · 本地 AI 随身版 <span id="settingsVersion">v0.10.0</span></p>
   </section>
 
   <!-- 底部弹出层：管理员邀请码 -->
@@ -462,13 +462,13 @@
         <svg viewBox="0 0 64 64"><circle cx="39" cy="22" r="11"/><path d="M7 51 25 25l11 16 7-9 14 19Z"/></svg>
       </span>
       <div class="about-hero-copy">
-<div class="about-name">芙芙 <span id="aboutVersion" class="about-version">v0.9.1</span></div>
+<div class="about-name">芙芙 <span id="aboutVersion" class="about-version">v0.10.0</span></div>
         <p>把电脑上的本地 AI，装进口袋。</p>
       </div>
     </div>
     <p class="about-lead">芙芙是一套私人 AI 的网页聊天入口：手机浏览器只负责显示与输入，账户、设备归属、模型推理、密钥和完整对话记录都留在你自己的电脑上。</p>
     <div class="about-facts">
-<div class="about-fact"><span class="about-fact-label">当前版本</span><strong id="aboutVersionDetail">0.9.1</strong></div>
+<div class="about-fact"><span class="about-fact-label">当前版本</span><strong id="aboutVersionDetail">0.10.0</strong></div>
       <div class="about-fact"><span class="about-fact-label">运行方式</span><strong>电脑本机网关 + Tailscale Funnel</strong></div>
       <div class="about-fact"><span class="about-fact-label">手机端形态</span><strong>浏览器网页 · PWA 安装可选</strong></div>
     </div>

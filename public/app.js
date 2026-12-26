@@ -11,7 +11,7 @@ const LS = {
   hidden: 'jinshan.hidden.v1',
   settings: 'jinshan.settings.v1'
 };
-const VERSION = '0.9.1';
+const VERSION = '0.10.0';
 
 const state = {
   token: localStorage.getItem(LS.token) || '',
@@ -268,19 +268,29 @@ function formatInviteDisplay(raw) {
 }
 function renderAuthMode() {
   const register = state.authMode === 'register';
+  const setup = state.authMode === 'setup';
+  els.authView.classList.toggle('setup-mode', setup);
   els.authTabLogin.classList.toggle('active', !register);
   els.authTabRegister.classList.toggle('active', register);
   els.authTabLogin.setAttribute('aria-selected', String(!register));
   els.authTabRegister.setAttribute('aria-selected', String(register));
-  els.authRegisterFields.hidden = !register;
+  els.authRegisterFields.hidden = !(register || setup);
+  const inviteLabel = document.getElementById('authInviteLabel');
+  if (inviteLabel) inviteLabel.hidden = setup;
+  els.authInvite.hidden = setup;
+  const deviceLabel = document.getElementById('authDeviceNameLabel'); if (deviceLabel) deviceLabel.hidden = setup; els.authDeviceName.hidden = setup;
+  const authTabs = els.authView.querySelector('.auth-tabs'); if (authTabs) authTabs.hidden = setup;
   els.authTotpFields.hidden = register || !state.authTotpNeeded;
-  els.authTitle.textContent = register ? '用邀请码注册' : '登录芙芙';
-  els.authLead.textContent = register
+  els.authTitle.textContent = setup ? '创建主机管理员' : (register ? '用邀请码注册' : '登录芙芙');
+  els.authLead.textContent = setup
+    ? (state.setupCanCreate ? '这台主机是全新实例。请先创建唯一的管理员账户；主机不会预置公开默认用户名或密码。完成后用此账户登录配置模型与服务。' : '主机尚未初始化。请在你的主机电脑本机打开此页面创建管理员；Docker/Linux 无头主机请在终端执行 bootstrap-url 获取一次性初始化链接。手机端不能抢先创建管理员。')
+    : (register
     ? '填写用户名、密码和本机管理员提供的邀请码。注册成功后会登录并绑定这台设备，之后可以同步该账户的全部聊天记录。'
-    : '登录账户后，会自动绑定这台设备，并同步该账户在电脑上的全部聊天记录。';
+    : '登录账户后，会自动绑定这台设备，并同步该账户在电脑上的全部聊天记录。');
   els.authPassword.setAttribute('autocomplete', register ? 'new-password' : 'current-password');
   els.authPassword.placeholder = register ? '设置登录密码（至少 8 位）' : '输入登录密码';
-  els.authSubmit.textContent = register ? '注册并登录' : '登录并同步记录';
+  els.authSubmit.textContent = setup ? '创建主机管理员' : (register ? '注册并登录' : '登录并同步记录');
+  els.authSubmit.disabled = setup && !state.setupCanCreate;
   els.authError.hidden = true;
   els.authError.textContent = '';
 }
@@ -290,14 +300,14 @@ function showAuthView(message = '', mode = '') {
   els.appShell.hidden = true;
   els.offlineView.hidden = true;
   els.authView.hidden = false;
-  if (mode === 'login' || mode === 'register') state.authMode = mode;
+  if (mode === 'login' || mode === 'register' || mode === 'setup') state.authMode = mode;
   els.authUsername.value = state.account?.username || localStorage.getItem('jinshan.lastUsername') || '';
   els.authPassword.value = '';
   state.authTotpNeeded = false;
   els.authTotpCode.value = '';
   els.authPasswordConfirm.value = '';
   els.authDeviceName.value = localStorage.getItem('jinshan.deviceName') || defaultDeviceName();
-  els.authSubmit.disabled = false;
+  els.authSubmit.disabled = state.authMode === 'setup' && !state.setupCanCreate;
   renderAuthMode();
   if (message) { els.authError.hidden = false; els.authError.textContent = message; }
 }
@@ -1596,12 +1606,29 @@ async function submitAuth(event) {
   event.preventDefault();
   if (state.authBusy) return;
   const register = state.authMode === 'register';
+  const setup = state.authMode === 'setup';
   const username = els.authUsername.value.trim();
   const password = els.authPassword.value;
   const deviceName = els.authDeviceName.value.trim().slice(0, 40) || defaultDeviceName();
   const showError = (text) => { els.authError.hidden = false; els.authError.textContent = text; };
   if (!username) { showError('请输入用户名。'); els.authUsername.focus(); return; }
   if (!password) { showError('请输入密码。'); els.authPassword.focus(); return; }
+  if (setup) {
+    if (!state.setupCanCreate) { showError('请在主机电脑本机或使用 colab/host 提供的 bootstrap-url 初始化，手机端不能创建首位管理员。'); return; }
+    if (password.length < 12) { showError('管理员密码至少需要 12 个字符，建议使用独立长口令。'); els.authPassword.focus(); return; }
+    if (password !== els.authPasswordConfirm.value) { showError('两次输入的管理员密码不一致。'); els.authPasswordConfirm.focus(); return; }
+    state.authBusy = true; els.authSubmit.disabled = true; els.authSubmit.textContent = '正在创建主机管理员…'; els.authError.hidden = true;
+    try {
+      const created = await api('/api/setup/owner', { method: 'POST', body: { username, password, passwordConfirm: els.authPasswordConfirm.value, ...(state.bootstrapToken ? { bootstrapToken: state.bootstrapToken } : {}) } });
+      state.bootstrapToken = ''; state.setupCanCreate = false; localStorage.setItem('jinshan.lastUsername', created.account.username);
+      els.authPassword.value = ''; els.authPasswordConfirm.value = '';
+      state.authMode = 'login'; state.account = { username: created.account.username };
+      showAuthView('管理员账户已创建。请使用刚设置的密码登录；不存在默认密码。', 'login');
+      showToast('主机管理员创建成功');
+    } catch (err) { showError(err?.message || '创建管理员失败'); }
+    finally { state.authBusy = false; els.authSubmit.disabled = false; renderAuthModeTitleOnly(); }
+    return;
+  }
   if (register) {
     if (password.length < 8) { showError('密码至少需要 8 个字符。'); els.authPassword.focus(); return; }
     if (password !== els.authPasswordConfirm.value) { showError('两次输入的密码不一致。'); els.authPasswordConfirm.focus(); return; }
@@ -1634,7 +1661,7 @@ async function submitAuth(event) {
   }
 }
 function renderAuthModeTitleOnly() {
-  if (els.authTitle) els.authSubmit.textContent = state.authMode === 'register' ? '注册并登录' : '登录并同步记录';
+  if (els.authTitle) els.authSubmit.textContent = state.authMode === 'setup' ? '创建主机管理员' : (state.authMode === 'register' ? '注册并登录' : '登录并同步记录');
   return;
 }
 async function retryOffline() {
@@ -1961,6 +1988,16 @@ async function boot() {
   const params = new URLSearchParams(location.search);
   const invitedCode = params.get('invite') || '';
   if (invitedCode) state.authMode = 'register';
+  // 全新主机没有任何预置管理员：优先进入创建主机管理员流程；手机端无本地/一次性令牌只显示等待说明。
+  try {
+    const setupInfo = await fetch('/api/setup/status', { cache: 'no-store' }).then((r) => r.json());
+    if (setupInfo?.needsSetup) {
+      let token = ''; const match = /[#&]bootstrap=([^&]+)/.exec(location.hash || ''); if (match) { try { token = decodeURIComponent(match[1]); } catch { token = ''; } }
+      state.bootstrapToken = token; state.setupCanCreate = !!setupInfo.local || !!token;
+      if (match) { try { history.replaceState(null, '', location.pathname + location.search); } catch { /* ignore */ } }
+      showAuthView('', 'setup'); return;
+    }
+  } catch { /* 旧主机或暂时不可达：继续现有离线缓存/登录路径 */ }
   if (!state.token) {
     if (window.FufuNative && typeof window.FufuNative.getCredentialId === 'function') {
       let credentialId = ''; try { credentialId = String(window.FufuNative.getCredentialId() || ''); } catch { credentialId = ''; }

@@ -10,7 +10,7 @@ function parseJson(value) {
 }
 
 export class Store {
-  constructor(dataDir) {
+  constructor(dataDir, options = {}) {
     fs.mkdirSync(dataDir, { recursive: true });
     this.file = path.join(dataDir, 'jinshan.db');
     this.db = new DatabaseSync(this.file);
@@ -137,7 +137,8 @@ export class Store {
     // 默认管理员：仅在首次初始化（还没有任何账户）时按配置创建，密码只保存 scrypt 哈希。
     const accountCount = Number(this.db.prepare('SELECT COUNT(*) AS n FROM accounts').get().n);
     let defaultAdmin = this.db.prepare('SELECT * FROM accounts WHERE username_norm = ?').get(String(DEFAULT_ADMIN_USERNAME).toLowerCase()) || null;
-    if (accountCount === 0 && !defaultAdmin) {
+    // v0.10：生产新库不再预置任何管理员凭据，必须由首次初始化接口创建。仅旧的自动化测试夹具显式 seedLegacyAdmin。
+    if (accountCount === 0 && !defaultAdmin && options.seedLegacyAdmin === true) {
       const now = Date.now();
       const adminId = `acct_${crypto.randomBytes(6).toString('hex')}`;
       this.db.prepare(`INSERT INTO accounts (id, username, username_norm, password_hash, role, created_at, updated_at, password_changed_at)
@@ -276,6 +277,7 @@ export class Store {
       FROM accounts a ORDER BY CASE WHEN a.role = 'admin' THEN 0 ELSE 1 END, a.created_at ASC
     `).all();
   }
+  countAccounts() { return Number(this.db.prepare('SELECT COUNT(*) AS n FROM accounts').get().n); }
 
   countActiveAdmins(excludeId = '') {
     return Number(this.db.prepare("SELECT COUNT(*) AS n FROM accounts WHERE role = 'admin' AND disabled_at IS NULL AND id <> ?").get(excludeId).n);

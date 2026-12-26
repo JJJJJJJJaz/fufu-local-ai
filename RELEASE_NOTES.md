@@ -1,42 +1,31 @@
-# 芙芙 Fufu v0.9.1 · Linux／Docker 主机端（真实 Ubuntu 容器验收通过）
+# 芙芙 Fufu v0.10.0 · 全新安装首次创建主机管理员，移除公开默认凭据
 
-本版交付可替代 Windows 电脑主机职责的 Linux/Docker 无头版；Android 保持 `0.3.4 / code8`，Windows 同步升级 `0.9.1`。v0.9.0 初版真实容器启动时暴露出容器内 `APP_HOST=0.0.0.0` 被 LAN 安全规则拒绝；v0.9.1 增加仅显式 `FUFU_ALLOW_WILDCARD_BIND=1` 的容器绑定，再通过 GitHub Actions 真实 Ubuntu 作业完整验证。
+Windows/网关/前端 **0.10.0**；Android 保持 `0.3.4 / versionCode 8`。本版只改变**全新实例的首次初始化**；已有实例升级保留管理员、密码、可信设备与全部数据。
 
-## 真实 Linux/Docker 验收证据（不是模拟）
+## 第一次打开不再有默认管理员
 
-GitHub Actions 运行 `51979100226`，作业 `Linux / Docker headless host (real Ubuntu container)`（job `160711249211`）结论 **success**，全部步骤通过：
+- 全新生产实例不再创建 `admin / admin123456` 或任何其他预置账户。
+- 主网页首次打开检测 `/api/setup/status`，直接显示「创建主机管理员」：输入管理员用户名、独立密码、确认密码；至少12字符，拒绝公开常见弱密码、纯重复字符、包含用户名的密码，两次不一致拒绝且不写入数据库。
+- 创建成功返回登录页并提示账户已建，不返回/不存储默认凭据；使用刚设置的密码登录后进入原来的模型/主机首次配置。
+- 创建接口 `POST /api/setup/owner` 使用 SQLite `BEGIN IMMEDIATE` 事务，只有账户数0时可成功；重复请求完成后返回410，并发只有一个能创建。
+- 未初始化时 `/api/auth/login`、`/api/auth/register` 返回503 `setup_required`；LAN 私网绑定被拒绝；无管理员无法邀请/配对/Funnel。已完成初始化的主机不受影响。
+- Windows 本机真实回环可填写创建表单；手机/公网无权限，只显示“请在主机端创建管理员”。Docker/Linux 无头主机先在终端运行 `node bin/fufu-host.mjs bootstrap-url --base http://主机地址:8787`，得到带高熵一次性令牌的 `/#bootstrap=...` 链接（网关将令牌密文保存于数据目录，初始化完成立即删除）。远程提交无/错令牌403，正确令牌只能创建一次管理员。
+- 已有实例（含仍使用旧默认密码的）不会被自动删除/改名/降权；继续按原规则警告、要求改密和可信手机配对。升级前安全快照保留。
+- **测试夹具与生产逻辑分开**：旧自动化测试入口显式识别 `tests/` 并为兼容历史用例种子旧管理员；生产 `node server.mjs` 与 `legacyDefaultAdmin:false` 绝不预置。不是可在普通生产配置中悄悄开启的默认密码开关。
 
-1. 在真实 Ubuntu runner 上运行 `tests/linux-host.test.mjs`（4项）与 `tests/linux-deploy-config.test.mjs`（1项）通过。
-2. `docker build --tag fufu-host:ci --file Dockerfile .` 成功构建真实镜像。
-3. Docker 以非 root 启动：`id -u` 为1000；容器内真实 `HEALTHCHECK` 从 starting 变为 **healthy**；访问 `/api/ping` 成功。
-4. 主密钥 `/data/secrets/master.key` 实际权限 `600`；`admin-token.txt` 实际以 `fufu:aesgcm:v1:` 密文落盘；`doctor` 报告 `linux/x64`、`secretProvider=file`、数据库存在。
-5. 容器内 `admin-url` CLI 可解密管理链接；真实宿主→发布端口 `/api/admin/overview` 无令牌和错误令牌均401、有效高熵令牌200；管理员密码登录及普通成员邀请码注册成功，创建备份前标记账户。
-6. 带口令 `backup-create` 在容器内生成了真实的加密便携备份；随后新增备份后标记账户。
-7. `docker stop --time 15` 正常停止并移除原容器；用原镜像新容器挂载同一脏数据卷离线 `restore --yes`，输出 `ok` 且有 `pre-restore` 安全快照；重启新容器再次健康。
-8. 重启后验证：管理员仍可登录；备份前的 `ci_keep_before_backup` 存在；备份后的 `ci_drop_after_backup` 消失，数据库确实回滚到备份点；日志输出 `restore verified: accounts=2 ...`、`真实容器回归通过`。
+## 验证
 
-因此：**Linux x64 主机版核心、Dockerfile 实际构建、非root容器、健康检查、加密密钥、管理入口、备份与停服恢复闭环已真实运行通过。** 不是 Windows 上的进程模拟。
-
-仍有明确未验证：本机没有 Docker/WSL，未在 Synology/QNAP/Unraid/TrueNAS 实机、ARM64、GPU直通、真实 Tailscale 容器网络或长时间运行/自动更新场景验收。未执行第三方安全审计或硬件认证。Windows 原生模型启动器和 Electron 桌面 GUI 不包含在 Docker 主机中。
-
-## 功能
-
-- `Dockerfile`（Node 22 slim，非root、`/data`卷、HEALTHCHECK、SIGTERM、日志、cap_drop/no-new-privileges）；`docker-compose.yml` 默认只发布宿主机 `127.0.0.1:8787`，命名卷，restart unless-stopped，init；`.env.example`。
-- Linux/Docker 使用主密钥保险库 AES-256-GCM：自动生成 `secrets/master.key` 0600，或挂载外部 `FUFU_MASTER_KEY_FILE`，缺失/长度错拒绝不降级明文。模型 API Key、TOTP、管理密钥、机器备份密钥受保护。Windows 默认继续 DPAPI。
-- 机器备份密钥不再在非Windows明文保存；带独立口令的备份可跨机/跨平台迁移恢复。Windows DPAPI 的旧 API Key/TOTP 到 Linux 需要重新填写/绑定，不能冒充解密。
-- `bin/fufu-host.mjs` / `fufu-host`：version/doctor/admin-url/backup-create/backup-list/backup-inspect/restore --yes；口令仅从环境变量 `FUFU_BACKUP_PASSPHRASE` 读取。
-- 显式 `FUFU_ADMIN_ALLOW_REMOTE=1` 才允许非回环管理入口，仍强制高熵独立管理密钥（短于32字符的显式 ADMIN_TOKEN 不放行）；默认回环规则与普通LAN默认限制不变。容器绑定仅允许显式 `FUFU_ALLOW_WILDCARD_BIND=1`，Compose默认宿主机发布仍限127.0.0.1。建议主机Tailscale/SSH私网做管理，不直接暴露公网。
-- `deploy/systemd/fufu-host.service` 与 env 示例：非root、StateDirectory、只读系统、只数据目录可写、SIGTERM、NoNewPrivileges。未在真实 systemd 实机运行，静态审计通过。
-- 模型经外部OpenAI兼容端点连接 Ollama/vLLM/另一台GPU电脑或云API；Docker `host.docker.internal:host-gateway` 示例。不捆绑 Windows 启动器/GPU驱动/模型权重。
-- `docs/LINUX_DOCKER.md`：Compose、NAS挂载权限、管理、模型、主密钥、Windows口令迁移、CLI备份恢复、systemd、Tailscale与限制。
-
-## 其他回归
-
-本地 Windows Node 测试共72项通过（含 linux-host4、linux-deploy-config1、Windows DPAPI3、备份加密等）；真实 Chrome 主回归44项通过。GitHub Actions 同次运行还包含 Windows DPAPI/模型、后端、Chrome E2E；可在 Actions 运行页查阅。没有把 Windows 测试当成 Linux；上述容器验收来自 GitHub Ubuntu 日志。
+- 新增 `tests/bootstrap-owner.test.mjs` 2项通过：
+  1. 全新生产实例账户数0、无默认管理员；LAN未初始化拒绝；默认admin密码登录503；弱密码/含用户名/不一致拒绝且不落库；强密码创建唯一管理员成功；再次创建410；初始化令牌删除；默认密码登录401；新密码管理员登录200；重启后保留。
+  2. Docker远端来源无/错一次性bootstrap令牌403，正确高熵令牌201；完成后令牌删除。旧实例默认夹具升级到非legacy模式保留原管理员。
+- 新增 `tests/bootstrap-browser.mjs` 真实 Chrome：首次打开直接显示创建主机管理员、无默认预填、无普通登录/邀请标签；弱密码12位规则、确认不一致被拒且账户不写入；强密码创建成功，清空密码输入、未自动写token、令牌文件删除；用新密码登录进入管理员界面。通过，除预期弱密码400外无脚本/CSP错误。
+- 旧 `tests/accounts.test.mjs` 12项回归通过，兼容夹具不依赖生产默认凭据。
+- Linux/Docker主机的文件保险库、远程管理、备份恢复与真实Ubuntu容器既有验证代码未改后台生成/安全鉴权路径；版本构建后继续用CI回归。
+- 真实手机由用户测试，按用户约定未反馈问题视为用户验收，不冒充自动化真机证据。
 
 ## 附件
 
-- `Fufu-Host-0.9.1-source.tar.gz`：含已验证 Dockerfile/Compose/systemd/CLI/源码的 Linux 主机构建包（非预构建镜像）。在真实 Linux 执行 `docker compose up -d --build`。
-- `Fufu-Setup-0.9.1.exe`：Windows 桌面版共享核心修复，继续可用。
-- `Fufu-Mobile-0.3.4.apk`：与上版相同，不必因本版重装。
-- `SHA256SUMS.txt`：全部 SHA-256。
+- `Fufu-Host-0.10.0-source.tar.gz`：Linux/Docker主机构建包；新实例用 bootstrap-url 创建首位管理员，CLI admin-url用于已初始化后管理。
+- `Fufu-Setup-0.10.0.exe`：Windows桌面版；已安装旧实例直接升级，全新实例首次打开创建管理员。
+- `Fufu-Mobile-0.3.4.apk`：手机壳未改，无需重装；手机连接全新主机时须等主机端本机初始化完成。
+- `SHA256SUMS.txt`。

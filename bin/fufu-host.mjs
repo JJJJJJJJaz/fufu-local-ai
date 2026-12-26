@@ -17,6 +17,7 @@ function archivePath(value) { if (!value) throw new Error('请指定备份文件
 function usage() { console.log(`芙芙主机管理 v${VERSION}
 用法：
   node bin/fufu-host.mjs admin-url [--base http://127.0.0.1:8787]
+  node bin/fufu-host.mjs bootstrap-url [--base http://127.0.0.1:8787]
   node bin/fufu-host.mjs doctor [--data-dir /data]
   node bin/fufu-host.mjs backup-create [--label 说明]
   node bin/fufu-host.mjs backup-list
@@ -35,6 +36,12 @@ try {
     if (!token) throw new Error('尚未生成管理密钥：请先启动网关一次（docker compose up -d），再执行本命令。');
     const base = arg('base', env.FUFU_ADMIN_URL || 'http://127.0.0.1:8787').replace(/\/+$/, ''); if (!/^https?:\/\//.test(base)) throw new Error('--base 必须是 http(s) 地址');
     console.log(`${base}/admin#token=${encodeURIComponent(token)}`); console.error(`管理地址包含一次性显示的管理密钥，请勿粘贴到聊天/日志。密钥保护：${vault.provider === 'file' ? 'AES-256-GCM主密钥' : 'Windows DPAPI'}。`);
+  } else if (cmd === 'bootstrap-url') {
+    configureSecretStore(dataDir, env); const file = path.join(dataDir, 'bootstrap-token.txt');
+    if (!fs.existsSync(file)) throw new Error('主机已完成初始化或从未启动；这里只用于全新实例首次创建管理员。');
+    const raw = fs.readFileSync(file, 'utf8').trim(); if (!raw) throw new Error('初始化令牌为空'); const token = isProtectedSecret(raw) ? unprotectSecret(raw) : raw;
+    const base = arg('base', env.FUFU_ADMIN_URL || 'http://127.0.0.1:8787').replace(/\/+$/, ''); if (!/^https?:\/\//.test(base)) throw new Error('--base 必须是 http(s) 地址');
+    console.log(`${base}/#bootstrap=${encodeURIComponent(token)}`); console.error('该链接只可创建首位主机管理员，不能登录现有账户；创建成功后服务端立即删除初始化令牌。请勿粘贴到聊天/日志。');
   } else if (cmd === 'doctor') {
     const vault = configureSecretStore(dataDir, env); const db = path.join(dataDir, 'jinshan.db'); let models = [];
     try { const cfg = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8')); models = (cfg.models || []).filter((m) => m.enabled !== false).map((m) => ({ name: m.name, baseUrl: m.baseUrl, model: m.model, keyProtected: typeof m.apiKeyEnc === 'string' && m.apiKeyEnc.length > 0 })); } catch { /* may be fresh */ }

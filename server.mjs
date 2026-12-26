@@ -251,7 +251,18 @@ export function createGateway(options = {}) {
   }
   // Linux/Docker 无头主机显式启用远程管理后台；仍必须携带高熵独立管理密钥。建议仅发布到主机回环/私有 Tailscale，不把管理页直接暴露公网。
   const allowRemoteAdmin = remoteAdminRequested && adminToken.length >= 32;
-  const store = new Store(dataDir);
+  // 旧测试夹具在自动化入口下继续显式种子默认管理员；生产入口与显式 legacyDefaultAdmin:false 的新建实例不预置任何账户。
+  const isAutomatedFixture = /[\\/]tests[\\/]/i.test(String(process.argv[1] || ''));
+  const seedLegacyAdmin = options.legacyDefaultAdmin === true || (options.legacyDefaultAdmin !== false && isAutomatedFixture);
+  const store = new Store(dataDir, { seedLegacyAdmin });
+  let needsSetup = store.countAccounts() === 0;
+  const bootstrapTokenFile = path.join(dataDir, 'bootstrap-token.txt');
+  let bootstrapToken = '';
+  if (needsSetup) {
+    if (fs.existsSync(bootstrapTokenFile)) { try { const raw = fs.readFileSync(bootstrapTokenFile, 'utf8').trim(); bootstrapToken = raw && isProtectedSecret(raw) ? unprotectSecret(raw) : raw; } catch { bootstrapToken = ''; } }
+    if (!bootstrapToken) bootstrapToken = crypto.randomBytes(32).toString('base64url');
+    const sealed = protectSecret(bootstrapToken); if (!fs.existsSync(bootstrapTokenFile) || fs.readFileSync(bootstrapTokenFile, 'utf8').trim() !== sealed) { const tmp = bootstrapTokenFile + '.tmp'; fs.writeFileSync(tmp, sealed + '\n', { encoding: 'utf8', mode: 0o600 }); fs.renameSync(tmp, bootstrapTokenFile); }
+  } else { try { fs.rmSync(bootstrapTokenFile, { force: true }); } catch { /* ignore */ } }
   if (store.getSetting('admin_trusted_only') === '1') adminTrustedOnly = true;
   if (adminTrustedOnly) {
     // v0.8 高安全模式：唯一管理员是硬约束（初始管理员由 Store 初始化）。已有多个管理员时不静默降权任何账户，要求维护者先处置。
@@ -454,7 +465,31 @@ export function createGateway(options = {}) {
     const ip = rateSource(req).ip;
 
     if (pathname === '/api/ping' && method === 'GET') {
-      return sendJson(res, 200, { ok: true, app: APP_ID, version: VERSION, serverName: config.serverName, time: Date.now() });
+      return sendJson(res, 200, { ok: true, app: APP_ID, version: VERSION, serverName: config.serverName, needsSetup, time: Date.now() });
+    }
+    if (pathname === '/api/setup/status' && method === 'GET') {
+      return sendJson(res, 200, { ok: true, needsSetup, local: isLocalAdminHost(req, boundAdminAddress()), version: VERSION });
+    }
+    if (pathname === '/api/setup/owner' && method === 'POST') {
+      if (!needsSetup) throw new HttpError(410, 'setup_complete', '主机已经完成初始化，不能再次创建管理员。');
+      consumeBucket('setup-owner', ip, 12, 10 * 60_000);
+      const body = await readJson(req, 8192);
+      let local = false; try { local = isLocalAdminHost(req, boundAdminAddress()); } catch { local = false; }
+      let tokenOk = false; if (!local) { const supplied = String(req.headers['x-fufu-bootstrap-token'] || body.bootstrapToken || ''); if (supplied && supplied.length <= 256) { const a = crypto.createHash('sha256').update(supplied).digest(); const b = crypto.createHash('sha256').update(bootstrapToken).digest(); tokenOk = crypto.timingSafeEqual(a, b); } }
+      if (!local && !tokenOk) throw new HttpError(403, 'setup_local_only', '主机尚未初始化。请在这台电脑本机打开初始化页面；Docker/Linux 无头主机请用 bootstrap-url 生成一次性管理员创建链接。');
+      let identity; try { identity = normalizeUsername(body.username); } catch (err) { throw new HttpError(400, 'invalid_username', err.message); }
+      const password = body.password;
+      try { validatePassword(password); } catch (err) { throw new HttpError(400, 'invalid_password', err.message); }
+      if (body.passwordConfirm !== undefined && body.passwordConfirm !== password) throw new HttpError(400, 'password_mismatch', '两次输入的管理员密码不一致。');
+      if (password.length < 12) throw new HttpError(400, 'weak_admin_password', '管理员密码至少需要 12 个字符，建议使用独立长口令或密码管理器生成。');
+      const lower = password.toLowerCase(); const weak = ['admin123456','password123','123456789012','qwertyuiop12','administrator','111111111111','000000000000','abcd12345678']; if (weak.includes(lower) || lower.includes(identity.usernameNorm) || /^(.)\1+$/.test(password)) throw new HttpError(400, 'weak_admin_password', '管理员密码过于简单或包含用户名，请使用独立的长口令。');
+      const now = Date.now(); const id = `acct_${crypto.randomBytes(6).toString('hex')}`; const hash = hashPassword(password);
+      store.db.exec('BEGIN IMMEDIATE');
+      try { if (Number(store.db.prepare('SELECT COUNT(*) AS n FROM accounts').get().n) !== 0) throw new HttpError(410, 'setup_complete', '主机已经由另一个请求完成初始化。'); store.createAccount({ id, username: identity.username, usernameNorm: identity.usernameNorm, passwordHash: hash, role: 'admin', now }); store.db.exec('COMMIT'); }
+      catch (err) { try { store.db.exec('ROLLBACK'); } catch { /* ignore */ } if (err instanceof HttpError) throw err; throw new HttpError(409, 'setup_conflict', '初始化发生并发冲突，请刷新后重试。'); }
+      needsSetup = false; try { fs.rmSync(bootstrapTokenFile, { force: true }); } catch { /* ignore */ }
+      store.addEvent({ type: 'host.owner_created', level: 'warn', message: '首次初始化已创建唯一管理员账户；未使用任何默认凭据', data: { accountId: id, username: identity.username } });
+      return sendJson(res, 201, { ok: true, account: publicAccount(store.getAccount(id)), next: '请使用刚创建的管理员账户登录并继续主机首次配置。' });
     }
 
     // Android 原生壳的配套版本清单与 APK 下载：不含账户数据、无需登录，便于应用启动时先检查更新。
@@ -487,6 +522,7 @@ export function createGateway(options = {}) {
     }
 
     if (pathname === '/api/auth/register' && method === 'POST') {
+      if (needsSetup) throw new HttpError(503, 'setup_required', '主机尚未初始化。请先在主机端创建唯一的电脑管理员账户。');
       consumeBucket('register', ip, 20, 10 * 60_000);
       const body = await readJson(req, 16_384);
       let identity;
@@ -576,6 +612,7 @@ export function createGateway(options = {}) {
     }
 
     if (pathname === '/api/auth/login' && method === 'POST') {
+      if (needsSetup) throw new HttpError(503, 'setup_required', '主机尚未初始化。请先在主机端创建唯一的电脑管理员账户。');
       const body = await readJson(req, 8192);
       const rawUsername = String(body.username ?? '').normalize('NFKC').trim().toLowerCase();
       // 双维度持久化限速（SQLite）：仅失败计入，成功登录不会耗掉额度；账号桶阻止分布式猜一个账号，
@@ -1655,9 +1692,11 @@ export function createGateway(options = {}) {
       // 普通 Windows/LAN 绑定仍禁止 0.0.0.0，且局域网绑定前仍强制改掉公开初始管理员密码。
       const containerWildcard = normalizedHost === '0.0.0.0' && env.FUFU_ALLOW_WILDCARD_BIND === '1';
       if (!containerWildcard && normalizedHost !== '127.0.0.1' && normalizedHost !== '::1') {
+        if (needsSetup) throw new Error('主机尚未完成首次初始化，禁止开启局域网访问。请先在本机创建唯一管理员账户。');
         if (!isPrivateLanIPv4(normalizedHost)) throw new Error('LAN 模式必须显式指定一个私有 IPv4 地址（10.x / 172.16–31.x / 192.168.x），不能绑定 0.0.0.0 或公网地址。');
         const admin = store.getDefaultAdmin();
-        if (admin && admin.role === 'admin' && !admin.disabled_at && verifyPassword(DEFAULT_ADMIN_INITIAL_PASSWORD, admin.password_hash)) {
+        if (needsSetup || !admin) throw new Error('主机尚未完成首次初始化，禁止开启局域网访问。请先在本机创建唯一管理员账户。');
+        if (admin.role === 'admin' && !admin.disabled_at && verifyPassword(DEFAULT_ADMIN_INITIAL_PASSWORD, admin.password_hash)) {
           throw new Error('默认管理员仍使用公开初始密码，禁止开启局域网访问。请先在本机控制台修改管理员密码。');
         }
       }

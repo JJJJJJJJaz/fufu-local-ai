@@ -1,0 +1,43 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { createGateway } from '../server.mjs';
+import { unprotectSecret } from '../src/dpapi.mjs';
+const TMP=path.join(os.tmpdir(),`fufu-bootstrap-${Date.now()}-${process.pid}`);fs.mkdirSync(TMP,{recursive:true});test.after(()=>{try{fs.rmSync(TMP,{recursive:true,force:true});}catch{}});
+const quiet={log(){},warn(){},error(){}};const H={'Content-Type':'application/json'};
+test('全新生产实例无默认账户：未初始化拒绝登录/注册与LAN，仅强密码创建唯一管理员，完成入口永久失效，重启保留',async()=>{
+ const dir=path.join(TMP,'fresh');const env={JINSHAN_DISABLE_TAILSCALE:'1',FUFU_SECRET_PROVIDER:'file'};let gw=createGateway({dataDir:dir,env,legacyDefaultAdmin:false,logger:quiet});
+ assert.equal(gw.store.countAccounts(),0,'新库不得预置admin');assert.equal(gw.store.getDefaultAdmin(),null);
+ await assert.rejects(()=>gw.listen(0,'0.0.0.0'),/尚未完成首次初始化/);
+ let addr=await gw.listen(0,'127.0.0.1');let base=`http://127.0.0.1:${addr.port}`;
+ let ping=await fetch(base+'/api/ping').then(r=>r.json());assert.equal(ping.needsSetup,true);
+ assert.equal((await fetch(base+'/api/setup/status').then(r=>r.json())).local,true);
+ let r=await fetch(base+'/api/auth/login',{method:'POST',headers:H,body:JSON.stringify({username:'admin',password:'admin123456',deviceName:'x'})});assert.equal(r.status,503);assert.equal((await r.json()).error.type,'setup_required');
+ r=await fetch(base+'/api/auth/register',{method:'POST',headers:H,body:JSON.stringify({username:'someone',password:'LongMemberPass-2026',inviteCode:'AAAA-BBBB-CCCC',deviceName:'x'})});assert.equal(r.status,503);
+ const setup=(body)=>fetch(base+'/api/setup/owner',{method:'POST',headers:H,body:JSON.stringify(body)});
+ r=await setup({username:'JAZ',password:'short',passwordConfirm:'short'});assert.equal(r.status,400);assert.equal((await r.json()).error.type,'invalid_password');
+ r=await setup({username:'JAZ',password:'admin123456',passwordConfirm:'admin123456'});assert.equal(r.status,400);
+ r=await setup({username:'JAZ',password:'JAZ-SuperLongPass-2026!',passwordConfirm:'JAZ-SuperLongPass-2026!'});assert.equal(r.status,400,'密码包含用户名必须拒绝');
+ r=await setup({username:'JAZ',password:'Sturdy-Harbor-Lantern-2026!',passwordConfirm:'different-LongPass-2026'});assert.equal(r.status,400);assert.equal((await r.json()).error.type,'password_mismatch');
+ r=await setup({username:'JAZ',password:'Sturdy-Harbor-Lantern-2026!',passwordConfirm:'Sturdy-Harbor-Lantern-2026!'});assert.equal(r.status,201);let created=await r.json();assert.equal(created.account.role,'admin');assert.equal(created.account.username,'JAZ');
+ r=await setup({username:'other',password:'Other-SuperLongPass-2026!',passwordConfirm:'Other-SuperLongPass-2026!'});assert.equal(r.status,410);assert.equal(gw.store.countAccounts(),1);assert.equal(fs.existsSync(path.join(dir,'bootstrap-token.txt')),false);
+ r=await fetch(base+'/api/auth/login',{method:'POST',headers:H,body:JSON.stringify({username:'admin',password:'admin123456',deviceName:'x'})});assert.equal(r.status,401);
+ r=await fetch(base+'/api/auth/login',{method:'POST',headers:H,body:JSON.stringify({username:'JAZ',password:'Sturdy-Harbor-Lantern-2026!',deviceName:'owner-pc'})});assert.equal(r.status,200);assert.equal((await r.json()).account.role,'admin');
+ assert.equal((await fetch(base+'/api/ping').then(r=>r.json())).needsSetup,false);
+ await gw.close();gw=createGateway({dataDir:dir,env,legacyDefaultAdmin:false,logger:quiet});assert.equal(gw.store.countAccounts(),1);assert.equal(gw.store.getDefaultAdmin().username,'JAZ');addr=await gw.listen(0,'127.0.0.1');base=`http://127.0.0.1:${addr.port}`;
+ r=await fetch(base+'/api/auth/login',{method:'POST',headers:H,body:JSON.stringify({username:'JAZ',password:'Sturdy-Harbor-Lantern-2026!',deviceName:'owner-pc'})});assert.equal(r.status,200,'重启后创建的管理员仍可登录');await gw.close();
+});
+test('Docker远端初始化必须持有一次性高熵bootstrap令牌；无/错令牌403，正确令牌创建管理员后文件删除；升级旧实例不要求重初始化',async()=>{
+ const remote=(port,method,url,headers={},body=null)=>new Promise((resolve,reject)=>{const req=http.request({host:'127.0.0.1',port,method,path:url,headers},res=>{let t='';res.on('data',d=>t+=d);res.on('end',()=>resolve({status:res.statusCode,body:t}));});req.on('error',reject);if(body)req.write(body);req.end();});
+ const dir=path.join(TMP,'remote');const env={JINSHAN_DISABLE_TAILSCALE:'1',FUFU_SECRET_PROVIDER:'file'};let gw=createGateway({dataDir:dir,env,legacyDefaultAdmin:false,logger:quiet});let addr=await gw.listen(0,'127.0.0.1');const token=unprotectSecret(fs.readFileSync(path.join(dir,'bootstrap-token.txt'),'utf8').trim());assert.ok(token.length>=40);
+ let r=await remote(addr.port,'GET','/api/setup/status',{Host:'nas.local:8787'});assert.equal(JSON.parse(r.body).local,false);
+ const payload=JSON.stringify({username:'Owner',password:'Sturdy-Harbor-Lantern-2026!',passwordConfirm:'Sturdy-Harbor-Lantern-2026!'});
+ r=await remote(addr.port,'POST','/api/setup/owner',{Host:'nas.local:8787','Content-Type':'application/json'},payload);assert.equal(r.status,403);assert.equal(JSON.parse(r.body).error.type,'setup_local_only');
+ r=await remote(addr.port,'POST','/api/setup/owner',{Host:'nas.local:8787','Content-Type':'application/json','X-Fufu-Bootstrap-Token':'wrong'},payload);assert.equal(r.status,403);
+ r=await remote(addr.port,'POST','/api/setup/owner',{Host:'nas.local:8787','Content-Type':'application/json','X-Fufu-Bootstrap-Token':token},payload);assert.equal(r.status,201);assert.equal(gw.store.countAccounts(),1);assert.equal(fs.existsSync(path.join(dir,'bootstrap-token.txt')),false);await gw.close();
+ // 旧库升级：默认夹具创建的管理员/数据保留。
+ const old=path.join(TMP,'legacy');let oldgw=createGateway({dataDir:old,env,legacyDefaultAdmin:true,logger:quiet});assert.equal(oldgw.store.getDefaultAdmin().username,'admin');await oldgw.close();oldgw=createGateway({dataDir:old,env,legacyDefaultAdmin:false,logger:quiet});assert.equal(oldgw.store.getDefaultAdmin().username,'admin');assert.equal((await oldgw.listen(0,'127.0.0.1')).port>0,true);await oldgw.close();
+});
