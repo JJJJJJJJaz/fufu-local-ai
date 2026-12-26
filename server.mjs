@@ -208,13 +208,29 @@ export function probeTailscale({ fresh = false } = {}) {
 
 const heldInstanceLocks = new Map();
 export function createGateway(options = {}) {
+  // 外层守卫：仅负责在构造中途任何同步异常时释放本次已取得的租约；不掩盖原错误。
+  const env = options.env || process.env; const dataDir = path.resolve(options.dataDir || env.JINSHAN_DATA_DIR || path.join(ROOT, 'data'));
+  const machineMaterial = String(options.machineId || env.JINSHAN_MACHINE_ID || readMachineGuid());
+  const machineId = crypto.createHash('sha256').update(`jinshan-machine-v1|${machineMaterial}`).digest('hex').slice(0, 32);
+  const attemptOwner = randomId('owner-attempt', 8);
+  try { return createGatewayInner({ ...options, __instanceLockOwner: attemptOwner }); }
+  catch (err) {
+    const held = heldInstanceLocks.get(dataDir);
+    if (held && held.ownerId === attemptOwner) {
+      try { held.release(); } catch { /* ignore */ } heldInstanceLocks.delete(dataDir);
+      try { if (JSON.parse(fs.readFileSync(path.join(dataDir, 'gateway.lock'), 'utf8')).ownerId === attemptOwner) fs.unlinkSync(path.join(dataDir, 'gateway.lock')); } catch { /* ignore */ }
+    }
+    throw err;
+  }
+}
+function createGatewayInner(options = {}) {
   const env = options.env || process.env;
   const dataDir = path.resolve(options.dataDir || env.JINSHAN_DATA_DIR || path.join(ROOT, 'data'));
   const logger = options.logger || console;
   // 单实例排他租约必须在任何配置、密钥、备份或SQLite读写之前获得；同进程多网关仅保留旧测试夹具的显式不同machineId兼容。
   const machineMaterial = String(options.machineId || env.JINSHAN_MACHINE_ID || readMachineGuid());
   const machineId = crypto.createHash('sha256').update(`jinshan-machine-v1|${machineMaterial}`).digest('hex').slice(0, 32);
-  const instanceLockOwner = randomId('owner', 12); let releaseInstanceLock = null; let fixtureSecondary = false;
+  const instanceLockOwner = options.__instanceLockOwner || randomId('owner', 12); let releaseInstanceLock = null; let fixtureSecondary = false;
   fs.mkdirSync(dataDir, { recursive: true });
   const held = heldInstanceLocks.get(dataDir);
   if (held) {
