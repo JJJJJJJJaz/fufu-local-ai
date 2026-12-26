@@ -36,8 +36,10 @@ jobs:
           node tests/onboarding.test.mjs
           node tests/mobile-update.test.mjs
           node tests/backup.test.mjs
+          node tests/backup-encryption.test.mjs
           node tests/lan.test.mjs
           node tests/frontend-upgrade.test.mjs
+          node tests/security.test.mjs
 
   windows-dpapi-and-model-supervisor:
     name: Windows DPAPI / local model supervisor

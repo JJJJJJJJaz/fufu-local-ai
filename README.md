@@ -1,4 +1,4 @@
-# 芙芙 · Fufu v0.3.1
+# 芙芙 · Fufu v0.4.0
 
 > 一套可自托管的本地 AI 网页聊天网关：电脑端负责模型、账户、密钥与记录；手机端用浏览器登录即可聊天。
 
@@ -18,21 +18,21 @@
 | **真实测试连接后的模型步骤** | **手机聊天（模拟回答）** |
 | ![模型配置测试](docs/screenshots/onboarding-model-verified.png) | ![手机聊天](docs/screenshots/phone-chat.png) |
 
-## v0.3.1 前端体验升级
+## v0.4.0 前端体验升级
 
 - **欢迎页助手预设**：自由聊天 + 通用助理、写作润色、翻译搭子、代码助手、讲解老师、倾听伙伴；点击即切换专属开场、建议句与输入框提示。预设 System Prompt 由电脑端内置校验注入，客户端无法传入任意系统提示词；普通自由聊天不附加额外提示。内置预设不执行工具、不改变模型权限。
 - **会话管理**：手机历史抽屉支持按标题搜索、置顶、重命名、归档与从“已归档”恢复；置顶优先排序；归档仅隐藏不删除数据；操作持久同步电脑端，离线/本地临时会话行为安全降级。归档/切换新对话不会继续向旧助手会话发消息。
 - **隐私透明**：底栏随当前模型实时显示“仅在本机处理”或“消息将发送至第三方”，第三方使用金色提示，不把本地隐私标签滥用到云端模型。
-- **v0.3.1 回复气泡修复**：欢迎助手卡片改用独立 `preset-card` 样式，不再与聊天 `assistant-card` 冲突；手机端助手正文占满除头像外可用宽度，token/耗时/复制/重试收进气泡底部的分隔信息栏。新增真实移动端几何断言防止回归。
+- **v0.4.0 回复气泡修复**：欢迎助手卡片改用独立 `preset-card` 样式，不再与聊天 `assistant-card` 冲突；手机端助手正文占满除头像外可用宽度，token/耗时/复制/重试收进气泡底部的分隔信息栏。新增真实移动端几何断言防止回归。
 - **滚动与输入体验**：长回复离开底部后显示“回到最新”悬浮按钮，继续遵循用户上翻阅读不被强制拉回；保留输入框自动增高（38–132px）、Enter 发送/Shift+Enter 换行、流式节流更新与深色/浅色/跟随系统。
 - 新增真实移动端 Chrome 专项 `tests/frontend-upgrade-browser.mjs` 5 项与后端 API 测试1项。截图为模拟上游/演示数据，已加入 `docs/screenshots/phone-welcome-assistants.png`、`phone-assistant-writer.png`、`phone-history-manage.png`、`phone-thirdparty-privacy.png`。
 ## 下载安装（通用发行版）
 
-官方二进制安装包发布在 [GitHub Releases · v0.3.1](https://github.com/JJJJJJJJaz/fufu-local-ai/releases/tag/v0.3.1)。它们是**去个人化的通用版**：不包含维护者的真实数据、模型密钥、DPAPI 密文、电脑用户名或个人 Funnel 地址。
+官方二进制安装包发布在 [GitHub Releases · v0.4.0](https://github.com/JJJJJJJJaz/fufu-local-ai/releases/tag/v0.4.0)。它们是**去个人化的通用版**：不包含维护者的真实数据、模型密钥、DPAPI 密文、电脑用户名或个人 Funnel 地址。
 
 | 安装包 | 适用平台 | 版本 | 首次启动需要做什么 |
 |---|---|---|---|
-| `Fufu-Setup-0.3.0.exe` | Windows 10/11 x64 | 桌面端 0.3.1（内置配套通用手机端 0.2.0） | 安装并启动芙芙，按控制台首次配置向导修改默认管理员密码、检测并连接自己的模型、生成手机入口二维码；内置 Node.js 运行时，不需要另装 Node |
+| `Fufu-Setup-0.4.0.exe` | Windows 10/11 x64 | 桌面端 0.4.0（内置配套通用手机端 0.2.0） | 安装并启动芙芙，按控制台首次配置向导修改默认管理员密码、检测并连接自己的模型、生成手机入口二维码；内置 Node.js 运行时，不需要另装 Node |
 | `Fufu-Mobile-0.2.0.apk` | Android 8.0+（minSdk 26） | 手机端 0.2.0（versionCode 3） | 打开后填写**你自己电脑**的芙芙地址（如 HTTPS Funnel 地址）；通用版不预置任何人的服务器 |
 
 - Windows 安装包目前未做 Authenticode 代码签名，SmartScreen 可能提示“未知发布者”；请只从本仓库 Releases 下载并核对 `SHA256SUMS.txt`。
@@ -107,7 +107,7 @@
 ## 目录结构
 
 ```text
-v0.3.1/
+v0.4.0/
 ├─ 启动芙芙.cmd              Windows 双击入口（调用 start.ps1）
 ├─ start.ps1                 启动器：启动隐藏服务、DPAPI 解密管理密钥并打开控制台窗口
 ├─ server.mjs                单机网关入口（API、静态文件、SSE 通道）
@@ -148,7 +148,7 @@ v0.3.1/
 ### 2. 首次启动
 
 ```powershell
-# 在本项目 v0.3.1 目录内
+# 在本项目 v0.4.0 目录内
 .\start.ps1
 ```
 
@@ -170,14 +170,14 @@ v0.3.1/
 
 ### 4. 手机访问与账户注册
 
-1. 电脑与手机在同一局域网时，可用 `http://<电脑IP>:8787` 或本机访问；公网/任意网络推荐在「设置与连接」点 **一键开启 Funnel**，或手动：
+1. **远程访问优先级：**默认只监听回环，最私密的是仅本机/受控 Tailnet 使用；同一 Wi‑Fi 临时可用显式 LAN（明文 HTTP）。**Tailscale Funnel 是高风险公网选项**：它会把登录入口开放给整个互联网，不是默认推荐。确实需要手机免 VPN 公网访问时，先在电脑控制台修改公开初始管理员密码，再在「设置与连接」确认高风险提示后点 **一键开启 Funnel（高风险）**，或手动：
 
    ```powershell
    tailscale funnel --bg http://127.0.0.1:8787
    tailscale funnel status
    ```
 
-   首次在某个 tailnet 使用 Funnel 时，Tailscale 可能给出授权链接，按提示在浏览器同意即可。
+   首次在某个 tailnet 使用 Funnel 时，Tailscale 可能给出授权链接，按提示在浏览器同意即可。默认管理员仍使用公开初始密码时，服务端会以 `default_admin_password_required` 拒绝开启 Funnel；前端同时禁用按钮。开启请求必须带明确 `acknowledgePublicRisk: true`，仅表示用户已知晓公网风险。当前尚无 TOTP 两步验证，公网模式只建议临时/可信自用并保持强管理员密码。
 2. 电脑「账户与设备」生成一个本机邀请码并复制给对方。
 3. 手机浏览器打开你的芙芙地址（或在设置中固定手机访问地址）。用已有账户登录；新用户切到「用邀请码注册」，填写用户名、密码、设备名与邀请码，即自动登录并绑定当前设备。
 4. 登录后会自动同步该账户全部历史；同一账户可在更多设备登录。管理员手机端打开左侧抽屉里的「邀请码」可继续生成/复制/撤销邀请码。
@@ -197,11 +197,11 @@ Android Chrome 菜单「添加到主屏幕 / 安装应用」；iPhone Safari 分
 - 自动启动网关子进程（独立现代 Node.js，支持 `node:sqlite`）；退出启动器时同步结束由它拉起的网关。若检测到脚本实例已在 8787 端口运行，会直接复用而不会重复启动或强行结束它。
 - 可选「开机自动启动」「阻止系统睡眠」；可重启由桌面壳管理的本地网关。
 - **本地模型自动启动**：启动时先按 `<dataDir>/model-services.json` 健康检查；模型已在线直接复用，未运行则自动拉起对应服务，显示水蓝启动进度窗，等健康端点确认模型已加载后才启动网关并打开控制台。模型进程日志在 `data/logs/model-<id>.out.log`；若失败显示原因/日志位置并仍可打开控制台排查。托盘显示模型状态，失败时可右键“重试自动启动本地模型”。退出桌面应用时只停止由本次启动器拉起的模型进程树；外部手动启动/复用的模型不会被关闭。
-- 单文件安装包 `Fufu-Setup-0.3.0.exe`：WinForms 安装向导（可选择目录、进度条、完成后启动），释放运行时与网关源码到安装目录，创建桌面与开始菜单快捷方式，并注册当前用户的卸载项；`FufuUninstall.exe` 卸载程序并保留用户数据。
+- 单文件安装包 `Fufu-Setup-0.4.0.exe`：WinForms 安装向导（可选择目录、进度条、完成后启动），释放运行时与网关源码到安装目录，创建桌面与开始菜单快捷方式，并注册当前用户的卸载项；`FufuUninstall.exe` 卸载程序并保留用户数据。
 - 数据目录选择顺序：`FUFU_DATA_DIR` / `JINSHAN_DATA_DIR` 环境变量 → `%APPDATA%\FufuLauncher\launcher.json` 的 `dataDir` → 可执行文件同级 `data/`（便携部署）→ 默认 `%APPDATA%\FufuLauncher\data`。
 - 安装包与程序当前未进行商业代码签名，Windows SmartScreen 可能显示“未知发布者”；请只使用版权人 `JJJJJJJJaz` 发布的文件。第三方 Electron/Chromium/Node 运行时保留各自许可文件。
 - **图形化首次配置向导（v0.1.1）**：全新实例确认版权声明并解锁控制台后自动打开五步水蓝向导。① 修改公开默认管理员密码（至少 10 字符、需二次确认，不能沿用 `admin123456`；旧会话撤销）；② 检查固定回环端口上的 Ollama / LM Studio / llama.cpp / PolyStrata 等 OpenAI 兼容服务并列出真实模型 ID，也可选择第三方 API；保存后自动调用 `/models` 测试，成功后替换占位模型，API Key 输入后从向导清除、由 DPAPI 加密且不回显；③ 引导安装/登录 Tailscale Funnel，可一键开启并展示 HTTPS 地址与二维码；④ 汇总安全/模型/手机访问状态，警告不会因跳过而消失。已有配置的升级实例自动视为已完成，不会强制覆盖；之后可从总览横幅/“重新打开配置向导”再次打开。模型自动启动的图形化编辑器仍属后续。
-- **本地备份/恢复与升级前快照**：控制台“设置与连接 → 本机数据与备份”可立即创建/下载一致快照（tar.gz：SQLite `VACUUM INTO`、`config.json` DPAPI 密文、可选 `model-services.json`；含清单和各文件 SHA-256）。离线恢复先退出芙芙，再运行 `node scripts/fufu-restore.mjs --data-dir=<数据目录> --backup=<备份> --yes`；归档校验失败/网关仍在运行时拒绝，恢复前自动保存 `pre-restore-*.tar.gz`，验证后替换 DB/config 并清除旧 WAL/SHM。新版本首次打开旧数据（版本标记不同）会先自动创建 `pre-migration-*.tar.gz`，失败则停止加载以保护原数据。自动快照只清理超出保留数的 `pre-migration/pre-restore`（默认最近 10 份，`FUFU_AUTO_BACKUP_KEEP` 可调），手动备份永不自动删除。备份**不加密、不上传**、当前仅用 SHA-256 防损坏而非防恶意篡改或保密，请本地保护；跨电脑聊天/登录密码随 SQLite 保留，但模型 API Key 的 DPAPI 密文需在新电脑重新填写。也可用 `node scripts/fufu-backup.mjs --list` 离线查看。
+- **本地备份/恢复、默认加密与完整性认证（v0.4.0）**：控制台“设置与连接 → 本机数据与备份”可创建/下载一致快照（SQLite `VACUUM INTO`、`config.json` DPAPI 密文、可选 `model-services.json`；逐文件 SHA-256）。新备份用 **AES-256-GCM 加密并认证完整归档**：默认机器模式使用随机 256 位密钥，由 `data/backup-key.dpapi` 的 Windows DPAPI(CurrentUser) 保护；可选口令模式用 scrypt(N=32768,r=8,p=1,SHA-256) 派生密钥，支持跨电脑恢复。机器模式归档与密钥分离，复制到其他电脑/丢失密钥无法解密；口令不会上传或保存，忘记无法恢复。离线恢复：退出芙芙后以环境变量 `FUFU_BACKUP_PASSPHRASE`（仅口令备份需要）提供口令并运行 `node scripts/fufu-restore.mjs --data-dir=<数据目录> --backup=<备份> --yes`。GCM 认证失败、未知格式或错误口令均拒绝；恢复前自动保存加密 `pre-restore-*.tar.gz`，失败回滚，成功替换 DB/config 并清除旧 WAL/SHM。新版本首次打开旧数据（版本标记不同）先自动创建 `pre-migration-*.tar.gz`，失败则停止加载；自动快照只清理超出保留数（默认最近 10 份，`FUFU_AUTO_BACKUP_KEEP`）的自动备份，手动备份永不自动删除。旧版明文 v1 归档仍可读取用于兼容，但不会用于新备份；GUI 一键在线恢复尚未实现（仍需退出后 CLI），聊天 SQLite 字段级加密仍未实现。跨电脑恢复后原 DPAPI 模型 API Key 需重新填写。
 - **可选局域网模式（默认关闭）**：默认仍只监听 `127.0.0.1`。只有显式设置环境变量 `FUFU_LAN_ADDRESS=<选定的私有 IPv4>`（桌面版）或运行 `start.ps1 -LanAddress <地址>`，网关才仅绑定该一个私网地址；禁止 `0.0.0.0`、公网地址以及仍使用公开初始密码的管理员开启 LAN。管理 API 同时校验真实 TCP 对端与 Host，防止其他局域网设备伪造 `Host:127.0.0.1` 绕过。向导/控制台收到 `lan` 地址后，当 Funnel 未开启时展示同 Wi-Fi 的 HTTP 地址与二维码；有公网地址时优先 HTTPS Funnel，仍列出 LAN 地址。**LAN 是明文 HTTP，只适合可信私有 Wi-Fi，不要用于公共网络；Windows 防火墙首次可能需允许专用网络访问。** 可用 `tests/lan.test.mjs` 验证 opt-in 与地址边界。
 
 从源码重新构建（Windows 10/11、Node.js ≥22.5、.NET Framework 4.x）：
@@ -215,7 +215,7 @@ node scripts/build-windows.mjs --out=dist/win32-x64
 
 打包脚本也支持复用本机 `%LOCALAPPDATA%\electron\Cache` 中已下载的 Electron zip：`--electron-zip=<路径>`。安装器静默参数（供自动化/测试）：`/S`、`/DIR=<ASCII 安装目录>`、`/NOLAUNCH`、`/NOSHORTCUTS`。若自动安装遇到路径编码问题，可先把安装包复制到纯英文路径再运行；安装后的程序可位于中文目录。
 
-> v0.1.0 是首个桌面发行；v0.1.1 加入图形化首次配置向导；v0.1.2 加入备份恢复与受控 LAN；v0.2.0 改用 AGPL-3.0-or-later + 商业双许可并更新首次声明。Windows 安装包仍未做代码签名、桌面静默自动更新与多语言安装界面；图形化本地模型自动启动编辑器仍在后续路线中。
+> v0.1.0 是首个桌面发行；v0.1.1 加入图形化首次配置向导；v0.1.2 加入备份恢复与受控 LAN；v0.2.0 改用 AGPL-3.0-or-later + 商业双许可；v0.3.x 优化助手/会话与回复排版；v0.4.0 加固 Funnel 门槛、双维度登录限速、安全回归与加密认证备份。Windows 安装包仍未做代码签名、桌面可信自动更新；TOTP、SQLite 字段级加密、GUI 在线恢复仍在后续安全路线中。
 
 ### 本地模型自动启动配置
 
@@ -341,9 +341,9 @@ node android\scripts\build-android.mjs --sdk=D:\APP\AndroidSdk --out=android\dis
 所有自动化测试仅使用本地模拟上游与临时数据目录，不会读取/修改 `data/` 或真实模型凭据；浏览器测试需要本机 Chrome 或 Edge。
 
 ```powershell
-Set-Location <解压后的 v0.3.1 目录>
+Set-Location <解压后的 v0.4.0 目录>
 
-# 后端、启动监督、手机 OTA、首次向导、备份、LAN 与前端升级 47 项：账户/邀请码/同步/权限/永久删除 12 + 基础 12 + 自动压缩 7 + DPAPI 3 + 模型自动启动监督 3 + 手机更新发布/下载接口 2 + 首次向导状态/API 2 + 备份恢复/保留策略 4 + LAN 1 + 前端升级 API 1
+# 后端、启动监督、手机 OTA、首次向导、备份、LAN、前端升级与安全加固 53 项：账户/邀请码/同步/权限/永久删除 12 + 基础 12 + 自动压缩 7 + DPAPI 3 + 模型自动启动监督 3 + 手机更新发布/下载接口 2 + 首次向导状态/API 2 + 备份恢复/保留策略 4 + LAN 1 + 前端升级 API 1 + 安全回归 4 + 备份加密/认证 2
 node tests\accounts.test.mjs
 node tests\relay.test.mjs
 node tests\memory.test.mjs
@@ -352,8 +352,10 @@ node tests\model-launcher.test.mjs
 node tests\mobile-update.test.mjs
 node tests\onboarding.test.mjs
 node tests\backup.test.mjs
+node tests\backup-encryption.test.mjs
 node tests\lan.test.mjs
 node tests\frontend-upgrade.test.mjs
+node tests\security.test.mjs
 
 # 真实无头 Chrome 端到端 41 项（模拟上游，含首次引导跳过/既有模型保护/弱密码警告）
 node tests\browser-check.mjs
@@ -382,10 +384,10 @@ node tests\demo-server.mjs
 
 ## 已知边界与路线
 
-- 不包含备份恢复/导入；导出为单向 JSON。
+- 已包含本地一致性备份/下载/离线恢复（v0.1.2 起）及默认加密认证备份（v0.4.0 起）；仍不支持从 JSON 导出文件重新导入，JSON 导出为单向只读副本。GUI 图形化在线恢复尚未实现，需退出后用命令行恢复。
 - 不做并发排队/配额、账户自助删除界面、云端中转、复杂计费、多租户隔离。
 - 手机优先使用网页/PWA；Android WebView APK v0.1.1 已构建并内置用户确认式应用更新（依赖电脑网关，非本地推理 App），尚无 iOS IPA、离线模型、推送通知/后台常驻服务；待真机验证后再扩大分发。
-- Windows 桌面版 v0.3.1 已实现基础托盘/自启/阻止睡眠/本地模型自动启动/安装包与卸载器，以及控制台图形化首次配置向导（管理员安全、常见本机服务发现与模型配置测试、手机入口引导/二维码）；后续可扩展：代码签名、桌面自动更新、图形化模型自动启动编辑器、内置模型下载器、备份加密/HMAC 与图形化恢复、更多模型适配、导出加密等。
+- Windows 桌面版 v0.4.0 已实现基础托盘/自启/阻止睡眠/本地模型自动启动/安装包与卸载器，以及控制台图形化首次配置向导（管理员安全、常见本机服务发现与模型配置测试、手机入口引导/二维码）；v0.4.0 已实现备份 AES-256-GCM 加密认证。后续可扩展：代码签名、桌面可信自动更新、TOTP、SQLite 字段级加密、图形化安全恢复、图形化模型自动启动编辑器、内置模型下载器、更多模型适配等。
 
 ## 许可证
 

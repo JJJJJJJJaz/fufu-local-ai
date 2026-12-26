@@ -12,7 +12,9 @@ try {
     const rows = listBackups(dataDir); console.log(`备份目录：${backupDir(dataDir)}，共 ${rows.length} 个`);
     for (const r of rows) console.log(`  ${r.name}  ${r.size} bytes  ${new Date(r.modifiedAt).toISOString()}  [${r.kind}]`);
   } else {
-    const b = createBackup(dataDir, { kind: 'manual', label: args.label || '' });
-    console.log(`已创建一致性备份：${b.name}`); console.log(`  大小：${b.size} bytes`); console.log(`  SHA-256：${b.sha256}`); console.log(`  位置：${backupDir(dataDir)}`); console.log('  ⚠ 备份含聊天数据库明文与 DPAPI 密文，不上传、不加密，请放在受保护的位置。');
+    const passphrase = process.env.FUFU_BACKUP_PASSPHRASE || null;
+    const b = createBackup(dataDir, { kind: 'manual', label: args.label || '', passphrase });
+    console.log(`已创建一致性备份：${b.name}`); console.log(`  大小：${b.size} bytes`); console.log(`  SHA-256：${b.sha256}`); console.log(`  位置：${backupDir(dataDir)}`);
+    console.log(b.manifest.encryption.mode === 'passphrase' ? '  保护：独立口令 scrypt + AES-256-GCM；忘记口令无法恢复。' : '  保护：本机 DPAPI 密钥 + AES-256-GCM；仅原电脑同一 Windows 用户可解密，跨电脑请设置 FUFU_BACKUP_PASSPHRASE 导出。');
   }
 } catch (err) { console.error('[fufu-backup] FAILED:', err?.message || err); process.exitCode = 1; }

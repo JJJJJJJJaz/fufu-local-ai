@@ -8,7 +8,7 @@
 |---|---|
 | 产品名称 | **芙芙**（Fufu） |
 | 桌面入口 / 安装包名称 | **芙芙启动器** |
-| 版本 | `v0.2.0`（自 v0.2.0 起代码按 GNU AGPL-3.0-or-later + 商业双许可；桌面 0.2.0 / Android 壳 0.2.0；Windows 未做 Authenticode，APK 用项目自有密钥签名） |
+| 版本 | `v0.4.0` 安全可信补丁（桌面/网关/前端 0.4.0；Android 壳 0.2.0/versionCode 3；Windows 未做 Authenticode，APK 用项目自有密钥签名） |
 | 作者 / 版权人 | GitHub 账号 **JJJJJJJJaz** |
 | 官方仓库 | https://github.com/JJJJJJJJaz/fufu-local-ai |
 | 许可 | GNU AGPL-3.0-or-later + 商业双许可；见 [LICENSE](LICENSE)、[COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)、[CLA.md](CLA.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。v0.1.2 及更早版本保留其原许可 |
@@ -187,10 +187,12 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 1. **GitHub 发布（已完成并持续更新）**：公开仓库 `JJJJJJJJaz/fufu-local-ai` 已创建并推送；v0.1.0 通用 Windows/Android 安装包作为首个公开发行发布于 GitHub Releases `v0.1.0`，含 `SHA256SUMS.txt`。v0.1.1 在同一仓库发布桌面/网关/前端新版本及通用配套 APK，旧 v0.1.0 保留。个人化安装包、签名私钥与真实数据不放进公共仓库或 Releases。
 2. **Windows 桌面软件与控制台（v0.1.1 已实现图形化首次配置）**：Electron 34.5.8 托盘壳 + 随包 Node.js 26.13.0 网关 + C# WinForms 单文件安装器/卸载器 + 本地模型自动启动监督器。已含托盘打开控制台、外部/自启网关识别、启动时自动检查/拉起配置的本地模型并等待健康、模型已运行复用、失败提示与托盘重试、退出仅回收自己拉起的模型、可选开机自启与阻止睡眠、重启由壳管理的网关、数据目录选择（环境变量/launcher.json/便携同级 data/默认用户数据目录）。v0.1.1 新增控制台向导：强改默认管理员密码、固定端口发现本机常见模型服务（Ollama/LM Studio/llama.cpp/PolyStrata）与真实模型 ID、替换占位模型并测试连接/DPAPI 保存密钥、Tailscale 缺失/离线/可从已有能力一键开启的状态引导、已开启时的 HTTPS 地址+二维码与清单复查。**仍未实现**：图形化编辑 `model-services.json` 的自动启动托管命令、内置模型/权重下载安装、局域网直连模式、桌面静默自动更新、备份恢复向导、商业代码签名和多语言安装界面。后续：这些增强、可访问性细化与持续安全审计。桌面壳不得绕过账户、许可、首用声明与非商业限制。
 3. **Android APK（v0.1.1 已构建签名并内置应用更新，待真机验证）**：原生 Java WebView，首次配置服务器地址并持久化；支持预置默认地址的定制构建、同一主机导航、外部链接交系统、连接/TLS错误原生重试、后台保留登录态。电脑端可由发布脚本或随桌面安装包内置 APK 自动发布配套版本，App 启动/恢复时检查、下载校验并经系统安装器用户确认升级。后续：真机端到端验证更新与各 ROM 授权差异、必要时原生文件选择/通知、签名密钥长期备份、商店上架前政策与素材授权评估。
-4. 后续：更多模型适配、可选数据库/导出加密；备份恢复此前用户表示可忽略、未排期。首次向导的预设+固定端口发现已交付，但完整模型下载器/自动安装任意本地引擎不在本版。
+4. 后续安全路线：Windows 代码签名与可信自动更新、TOTP 两步验证、SQLite 字段级加密、GUI 图形化恢复、模块拆分/迁移表/增量同步、覆盖率与多平台 CI；本地备份/离线恢复自 v0.1.2 已交付，v0.4.0 起默认 AES-256-GCM 加密认证。完整模型下载器/自动安装任意本地引擎不在本版。
 
 公开上游只包含通用源代码、占位默认值与测试数据；真实密钥、个人数据、真实配置和私有部署文件独立保存在使用者本地，不进入上游。使用与分发依 [LICENSE](LICENSE) 的 AGPL-3.0-or-later 或另行商业许可；贡献流程见 CONTRIBUTING/CLA。
 
 ---
 
-最后更新：2026-12-26 · 芙芙 `v0.2.0`（改为 GNU AGPL-3.0-or-later + 商业双许可，首次声明精简，发布含桌面与 Android 新壳的通用二进制） · Copyright © 2026 JJJJJJJJaz.
+最后更新：2026-12-26 · 芙芙 `v0.4.0`（安全可信补丁：Funnel 门槛、双维度限速、安全回归、备份默认加密认证） · Copyright © 2026 JJJJJJJJaz.
+
+- v0.4.0 安全可信补丁（普通功能冻结）：Funnel enable 服务端增加默认管理员公开初始密码硬门槛（403 default_admin_password_required）与显式高风险确认；控制台禁用/确认。登录限速拆为账号桶（规范化用户名）与真实 TCP 来源桶，不读取 XFF。新增 tests/security.test.mjs 4项（Markdown XSS/CSP与管理API鉴权/Funnel门槛/限速）；src/backup.mjs 升级 schema2，默认 AES-256-GCM 全归档加密认证，本机随机256位密钥 DPAPI CurrentUser 保护（data/backup-key.dpapi，不进归档），口令模式 scrypt(N=32768,r=8,p=1,SHA-256)+随机salt，跨机恢复；GCM 对头/模式AAD与密文/tag认证；控制台一次性口令输入不保存；新增 tests/backup-encryption.test.mjs 2项覆盖篡改、截断、错口令、跨目录、pre-restore与失败不改目标数据。旧明文v1读取兼容，新备份绝不回退明文。后端合计53项、三套真实浏览器共50项。新增 SECURITY.md、docs/THREAT_MODEL.md、docs/SUPPORT_MATRIX.md，清理 README/PROJECT 过时版本与“不包含备份”旧说法。仍未在本版：TOTP、SQLite 字段级加密、GUI 在线恢复（仍需退出后离线CLI）、Windows代码签名/可信自动更新；不宣称已有第三方审计或法律认证。

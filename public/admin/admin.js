@@ -791,6 +791,7 @@ function logsHtml() {
 function settingsHtml() {
   const ov = state.overview;
   const ts = ov.tailscale || {};
+  const defaultPwdPending = !!ov.onboarding?.defaultAdminPending;
   const publicUrl = ov.server.publicUrl || '';
   const funnelCmd = `tailscale funnel --bg http://127.0.0.1:${location.port || '8787'}`;
   return `<div class="page-fade">
@@ -820,7 +821,7 @@ function settingsHtml() {
           <div class="funnel-controls">
             ${ts.funnelActive
               ? `<button class="btn danger-ghost" type="button" data-action="funnel-toggle" data-enable="0" ${state.funnelBusy ? 'disabled' : ''}>${ICON.x}${state.funnelBusy ? '正在关闭…' : '一键关闭公网入口'}</button>`
-              : `<button class="btn primary" type="button" data-action="funnel-toggle" data-enable="1" ${(!ts.available || !ts.online || state.funnelBusy) ? 'disabled' : ''}>${ICON.spark}${state.funnelBusy ? '正在开启…' : '一键开启 Funnel'}</button>`}
+              : `<button class="btn primary" type="button" data-action="funnel-toggle" data-enable="1" ${(!ts.available || !ts.online || state.funnelBusy || defaultPwdPending) ? 'disabled' : ''}>${ICON.spark}${state.funnelBusy ? '正在开启…' : '一键开启 Funnel（高风险）'}</button>`}
             <button class="btn ghost" type="button" data-action="refresh-data" ${state.funnelBusy ? 'disabled' : ''}>${ICON.refresh}刷新状态</button>
             <span class="funnel-control-note">${state.funnelBusy ? '正在执行 Tailscale 命令，请稍候…' : ts.funnelActive ? '关闭后公网手机会立即无法访问；再次点击即可恢复，无需手动输入命令。' : (ts.available && ts.online ? '由电脑端直接执行 Tailscale 开启命令；首次启用若提示未开通 Funnel，会给出授权链接。' : '需要电脑上的 Tailscale 在线后才能一键开启。')}</span>
           </div>
@@ -845,11 +846,11 @@ function settingsHtml() {
             <div class="kv"><span>手机访问令牌</span><strong>只保存 SHA‑256 哈希</strong></div>
             <div class="kv"><span>控制台管理密钥</span><strong>data/admin-token.txt · DPAPI 加密存储</strong></div>
           </div>
-          <div class="danger-zone"><button class="btn primary" type="button" data-action="create-backup">${ICON.download}立即创建本地备份</button><button class="btn soft" type="button" data-action="export-all">${ICON.download}仅导出 JSON</button><button class="btn ghost" type="button" data-action="refresh-data">${ICON.refresh}刷新状态</button></div>
+          <div class="backup-pass-row"><label for="backupPassphrase"><strong>备份口令（可选）</strong><small>留空使用本机 DPAPI 密钥自动加密，只能在本机恢复；填写至少 8 个字符可导出到新电脑恢复，口令不会上传或保存。</small></label><input id="backupPassphrase" type="password" maxlength="256" autocomplete="new-password" placeholder="跨电脑备份口令（建议 12 位以上）"></div><div class="danger-zone"><button class="btn primary" type="button" data-action="create-backup">${ICON.download}立即创建加密备份</button><button class="btn soft" type="button" data-action="export-all">${ICON.download}仅导出 JSON</button><button class="btn ghost" type="button" data-action="refresh-data">${ICON.refresh}刷新状态</button></div>
           <div class="backup-panel">
             <div class="backup-head"><strong>本地备份 · 可恢复完整聊天</strong><span>新建版本首次启动前自动快照</span></div>
-            ${state.backups.length ? `<div class="backup-list">${state.backups.slice(0, 8).map((b) => `<div class="backup-row"><span class="backup-kind ${esc(b.kind)}">${b.kind === 'pre-migration' ? '升级前自动' : b.kind === 'pre-restore' ? '恢复前自动' : '手动'}</span><div><strong class="mono">${esc(b.name)}</strong><small>${fmtDateTime(b.modifiedAt)} · ${(b.size / 1024).toFixed(1)} KB</small></div><button class="btn ghost small" type="button" data-action="download-backup" data-name="${esc(b.name)}">${ICON.download}下载</button></div>`).join('')}</div>` : `<div class="note-box spaced-sm">还没有本地备份。点击上方按钮可创建包含一致 SQLite 快照、配置与模型自动启动配置的单个 tar.gz 文件。</div>`}
-            <div class="note-box spaced-sm"><b>恢复：</b>先从系统托盘退出芙芙，再在程序目录执行 <code>node scripts/fufu-restore.mjs --data-dir="&lt;数据目录&gt;" --backup="&lt;下载的备份&gt;" --yes</code>。恢复前会校验哈希并把当前数据再备份为“恢复前自动”快照。<br><b>隐私：</b>备份含完整聊天记录与 DPAPI 密文，<b>不加密且不会上传</b>，请本地妥善保管。迁移到新电脑后登录账户/聊天保留，但模型 API Key 必须重新填写。</div>
+            ${state.backups.length ? `<div class="backup-list">${state.backups.slice(0, 8).map((b) => `<div class="backup-row"><span class="backup-kind ${esc(b.kind)}">${b.kind === 'pre-migration' ? '升级前自动' : b.kind === 'pre-restore' ? '恢复前自动' : '手动'}</span><div><strong class="mono">${esc(b.name)}</strong><small>${fmtDateTime(b.modifiedAt)} · ${(b.size / 1024).toFixed(1)} KB</small></div><button class="btn ghost small" type="button" data-action="download-backup" data-name="${esc(b.name)}">${ICON.download}下载</button></div>`).join('')}</div>` : `<div class="note-box spaced-sm">还没有本地备份。点击上方按钮可创建包含一致 SQLite 快照、配置与模型自动启动配置的单个加密认证备份文件。</div>`}
+            <div class="note-box spaced-sm"><b>加密与认证：</b>新备份使用 AES-256-GCM 加密并认证完整归档。<b>本机密钥模式</b>的密钥由原电脑 Windows DPAPI 保护，跨电脑无法解密；需要迁移到新电脑时请设置备份口令后导出，恢复时在新电脑的终端通过环境变量 <code>FUFU_BACKUP_PASSPHRASE</code> 提供同一口令。<br><b>恢复：</b>先从系统托盘退出芙芙，在程序目录执行 <code>node scripts/fufu-restore.mjs --data-dir="&lt;数据目录&gt;" --backup="&lt;备份&gt;" --yes</code>。校验/口令认证通过后才会先把当前数据另存为加密的“恢复前自动”快照；失败不改动当前数据。<br><b>隐私：</b>备份不会上传；即使加密，也请把口令与备份分开保管。迁移到新电脑后登录账户与聊天保留，但原 DPAPI 模型 API Key 无法解密，需要重新填写。</div>
             <div class="backup-actions"><button class="btn ghost small" type="button" data-action="copy-text" data-text="${esc(`node scripts/fufu-restore.mjs --data-dir="${ov.server.dataDir}" --backup="<备份文件路径>" --yes`)}">${ICON.copy}复制恢复命令</button><span>数据目录：${esc(ov.server.dataDir)}</span></div>
           </div>
         </section>
@@ -861,8 +862,8 @@ function settingsHtml() {
             <div class="kv"><span>手机账户与设备</span><strong>用户名 + 密码 · 本机邀请码注册 · 设备归属账户 · 可单独撤销/删除</strong></div>
             <div class="kv"><span>云端业务网关</span><strong>不需要，Funnel 仅做公网流量转发</strong></div>
           </div>
-          <div class="note-box spaced">模型 API Key 与当前控制台管理密钥使用 <b>Windows DPAPI（CurrentUser）</b> 加密后写入磁盘，明文只在服务进程内存中使用，只能由同一台电脑的同一 Windows 用户解密。换 Windows 账户或复制数据到其他电脑后需要重新填写模型密钥并重新获取控制台管理密钥。请为 Windows 账户设置登录密码，不要随意把 <span class="mono">data/config.json</span>、<span class="mono">data/admin-token.txt</span> 发给他人，也不要在路由器直接映射 8787 端口。</div>
-          <div class="note-box spaced-sm"><b>本版本的已知边界：</b>本机模型与第三方 API 共用 OpenAI 兼容适配层；不同供应商的缓存统计字段可能不同。修改模型参数后新配置用于下一轮对话。对话原文仍保存在本机 SQLite，未加密。</div>
+          <div class="note-box spaced">模型 API Key、本机备份工作密钥与当前控制台管理密钥使用 <b>Windows DPAPI（CurrentUser）</b> 加密后写入磁盘，明文只在服务进程内存中使用，只能由同一台电脑的同一 Windows 用户解密。换 Windows 账户或复制数据到其他电脑后需要重新填写模型密钥并重新获取控制台管理密钥。请为 Windows 账户设置登录密码，不要随意把 <span class="mono">data/config.json</span>、<span class="mono">data/admin-token.txt</span> 发给他人，也不要在路由器直接映射 8787 端口。</div>
+          <div class="note-box spaced-sm"><b>本版本的已知边界：</b>本机模型与第三方 API 共用 OpenAI 兼容适配层；不同供应商的缓存统计字段可能不同。修改模型参数后新配置用于下一轮对话。对话原文仍保存在本机 SQLite，尚未做字段级加密；备份已默认加密并认证。公网模式仅建议在强管理员密码下临时使用。</div>
         </section>
       </div>
     </div>
@@ -1128,10 +1129,11 @@ async function deleteSingleEvent(id) {
 
 async function toggleFunnel(enable) {
   if (state.funnelBusy) return;
+  if (enable && !window.confirm('高风险提示：Tailscale Funnel 会把芙芙登录入口开放给整个互联网，安全性依赖强密码、限速等防护。更私密的选择是 Tailscale 私有 Serve。\n\n确认仍要开启公网 Funnel 吗？')) return;
   state.funnelBusy = true;
   renderView();
   try {
-    const res = await api('/api/admin/funnel', { method: 'POST', body: { action: enable ? 'enable' : 'disable' } });
+    const res = await api('/api/admin/funnel', { method: 'POST', body: { action: enable ? 'enable' : 'disable', acknowledgePublicRisk: enable ? true : undefined } });
     toast(res.message || (enable ? 'Funnel 已开启' : 'Funnel 已关闭'));
   } catch (err) {
     if (err?.code === 'admin_auth_required' || err?.status === 401) {
@@ -1184,7 +1186,7 @@ async function downloadExport() {
 async function createLocalBackup(btn) {
   if (btn) btn.disabled = true;
   try {
-    const res = await api('/api/admin/backups', { method: 'POST', body: { label: '' } });
+    const passInput = document.getElementById('backupPassphrase'); const passphrase = passInput ? passInput.value : ''; if (passphrase && passphrase.length < 8) { toast('备份口令至少需要 8 个字符；留空则使用本机自动加密'); return; } const res = await api('/api/admin/backups', { method: 'POST', body: { label: '', passphrase: passphrase || undefined } }); if (passInput) passInput.value = '';
     toast(`本地备份已创建：${res.backup.name}（${Math.round(res.backup.size / 1024)} KB）`);
     await refreshData();
   } catch (err) { toast(err?.message || '创建备份失败'); if (btn) btn.disabled = false; }

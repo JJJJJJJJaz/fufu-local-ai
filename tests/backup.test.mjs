@@ -31,20 +31,23 @@ test('在线一致性备份/下载：包含 SQLite、config、可选 model-servi
     assert.equal(res.status, 200); const out = await res.json();
     assert.equal(out.ok, true); assert.match(out.backup.name, /^manual-\d{8}-\d{6}-\d{3}\.tar\.gz$/);
     assert.ok(out.backup.size > 1024); assert.equal(out.backup.manifest.entries.map((e) => e.name).join(','), 'jinshan.db,config.json,model-services.json');
-    assert.equal(out.backup.manifest.encrypted, false); assert.match(out.backup.manifest.warning, /完整聊天数据库.*不上传|本地妥善保存/);
+    assert.equal(out.backup.manifest.encrypted, true); assert.equal(out.backup.manifest.encryption.algorithm, 'AES-256-GCM'); assert.equal(out.backup.manifest.encryption.authenticated, true); assert.equal(out.backup.manifest.encryption.mode, 'machine'); assert.match(out.backup.manifest.warning, /DPAPI.*加密.*认证/);
     const archive = path.join(backupDir(dataDir), out.backup.name);
     assert.equal(sha(fs.readFileSync(archive)), out.backup.sha256);
     const inspected = inspectBackup(archive);
+    assert.equal(inspected.encrypted, true); assert.equal(inspected.encryptionMode, 'machine');
     assert.deepEqual(inspected.manifest.entries.map((e) => e.name), ['jinshan.db', 'config.json', 'model-services.json']);
     assert.ok(!inspected.files.has('admin-token.txt') && !inspected.files.has('gateway.lock'));
     assert.equal(inspected.files.get('jinshan.db').subarray(0, 15).toString('ascii'), 'SQLite format 3');
     assert.ok(!inspected.files.get('config.json').toString('utf8').includes(gw.adminToken), '备份 config 不应包含控制台管理密钥');
     // 真实 HTTP 下载与磁盘一致。
     const dl = await fetch(`${base}/api/admin/backups/${encodeURIComponent(out.backup.name)}/download`, { headers: admin });
-    assert.equal(dl.status, 200); assert.equal(dl.headers.get('content-type'), 'application/gzip');
+    assert.equal(dl.status, 200); assert.equal(dl.headers.get('content-type'), 'application/octet-stream');
     const bytes = Buffer.from(await dl.arrayBuffer()); assert.equal(bytes.length, out.backup.size); assert.equal(sha(bytes), out.backup.sha256);
+    assert.ok(bytes.subarray(0, 8).equals(Buffer.from('FUFUBAK1')), '磁盘/下载应为认证加密容器而非明文 tar.gz');
+    assert.ok(!bytes.includes(Buffer.from('SQLite format 3')) && !bytes.includes(Buffer.from('备份测试用户')) && !bytes.includes(Buffer.from('jinshan.db')), '密文不得泄露数据库头、用户名或内部文件名');
     const listed = await fetch(base + '/api/admin/backups', { headers: admin }).then((r) => r.json());
-    assert.equal(listed.backups.length, 1); assert.equal(listed.backups[0].kind, 'manual');
+    assert.equal(listed.backups.length, 1); assert.equal(listed.backups[0].kind, 'manual'); assert.equal(listed.backups[0].encrypted, true);
     assert.equal((await fetch(base + '/api/admin/backups/..%2Fgateway.lock/download', { headers: admin })).status, 404);
     const events = await fetch(base + '/api/admin/events?limit=30', { headers: admin }).then((r) => r.json());
     assert.ok(events.events.some((e) => e.type === 'backup.created'));

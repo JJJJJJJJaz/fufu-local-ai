@@ -914,3 +914,10 @@ svg { display: block; }
   .account-actions { width: 100%; justify-content: flex-end; }
   .modal-foot { flex-wrap: wrap; }
 }
+
+/* v0.4 加密备份口令输入（仅创建时使用，不保存不回显） */
+.backup-pass-row { display: flex; flex-direction: column; gap: 7px; margin: 0 0 12px; padding: 11px 12px; border: 1px solid rgba(31, 120, 208, 0.2); border-radius: 13px; background: var(--surface-soft, rgba(232, 243, 255, 0.55)); }
+.backup-pass-row label { display: flex; flex-direction: column; gap: 3px; color: var(--ink, #10213a); font-size: 12px; }
+.backup-pass-row label small { color: var(--muted, #5f7b9a); font-size: 10.6px; line-height: 1.6; }
+.backup-pass-row input { width: 100%; min-height: 36px; box-sizing: border-box; padding: 7px 10px; border: 1px solid var(--line-strong, rgba(18, 49, 89, 0.18)); border-radius: 10px; background: var(--surface, #fff); color: var(--ink, #10213a); font: inherit; font-size: 12px; }
+.backup-pass-row input:focus { outline: 2px solid rgba(31, 120, 208, 0.36); outline-offset: 1px; border-color: #1f78d0; }

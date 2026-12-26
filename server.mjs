@@ -241,6 +241,7 @@ export function createGateway(options = {}) {
   const machineMaterial = String(options.machineId || env.JINSHAN_MACHINE_ID || readMachineGuid());
   const machineId = crypto.createHash('sha256').update(`jinshan-machine-v1|${machineMaterial}`).digest('hex').slice(0, 32);
   const authAttempts = new Map();
+  const authSourceAttempts = new Map();
   const registerAttempts = new Map();
   const logError = (...args) => { if (typeof logger.error === 'function') logger.error(...args); };
   const getTailscale = options.disableTailscale || env.JINSHAN_DISABLE_TAILSCALE === '1'
@@ -362,7 +363,7 @@ export function createGateway(options = {}) {
   async function handleApi(req, res, url) {
     const pathname = url.pathname;
     const method = req.method || 'GET';
-    const ip = req.socket.remoteAddress || 'unknown';
+    const ip = normalizedPeer(req) || 'unknown';
 
     if (pathname === '/api/ping' && method === 'GET') {
       return sendJson(res, 200, { ok: true, app: APP_ID, version: VERSION, serverName: config.serverName, time: Date.now() });
@@ -440,7 +441,10 @@ export function createGateway(options = {}) {
     if (pathname === '/api/auth/login' && method === 'POST') {
       const body = await readJson(req, 8192);
       const rawUsername = String(body.username ?? '').normalize('NFKC').trim().toLowerCase();
-      hitLimit(authAttempts, `${ip}|${rawUsername}`, 12, 5 * 60_000);
+      // 双维度限速：账号桶阻止针对一个账号的分布式猜测；来源桶阻止单来源遍历大量用户名。
+      // 只使用真实 socket 对端，绝不读取客户端可伪造的 X-Forwarded-For。
+      hitLimit(authSourceAttempts, ip, 60, 5 * 60_000);
+      hitLimit(authAttempts, `account:${rawUsername || '(empty)'}`, 12, 5 * 60_000);
       let account = null;
       try { account = rawUsername ? store.getAccountByUsernameNorm(normalizeUsername(body.username).usernameNorm) : null; } catch { account = null; }
       const ok = !!account && !account.disabled_at && verifyPassword(String(body.password ?? ''), account.password_hash);
@@ -1159,6 +1163,12 @@ export function createGateway(options = {}) {
       const port = server.address()?.port || 8787;
       let result = { ok: true, stdout: '', stderr: '' };
       if (action === 'enable') {
+        if (adminOnboardingState().defaultAdminPending) {
+          throw new HttpError(403, 'default_admin_password_required', '默认管理员仍在使用公开初始密码，禁止开启公网 Funnel。请先在控制台修改管理员密码。');
+        }
+        if (body.acknowledgePublicRisk !== true) {
+          throw new HttpError(400, 'public_risk_ack_required', 'Funnel 会把登录入口开放给整个互联网，请明确确认风险后再开启。');
+        }
         const before = getTailscale();
         if (!before.available) throw new HttpError(503, 'tailscale_unavailable', '没有在电脑上检测到 Tailscale，请先安装并登录电脑端 Tailscale。');
         if (!before.online) throw new HttpError(400, 'tailscale_offline', 'Tailscale 当前未登录或服务未运行，请先在电脑上完成登录。');
@@ -1207,7 +1217,9 @@ export function createGateway(options = {}) {
     if (pathname === '/api/admin/backups' && method === 'POST') {
       const body = await readJson(req, 2048);
       let backup;
-      try { backup = createBackup(dataDir, { db: store.db, kind: 'manual', label: body.label, toVersion: VERSION }); }
+      const passphrase = typeof body.passphrase === 'string' && body.passphrase.length ? body.passphrase : null;
+      if (passphrase !== null && (passphrase.length < 8 || passphrase.length > 256)) throw new HttpError(400, 'invalid_backup_passphrase', '备份口令长度需为 8–256 个字符；留空则使用本机自动加密。');
+      try { backup = createBackup(dataDir, { db: store.db, kind: 'manual', label: body.label, toVersion: VERSION, passphrase }); }
       catch (err) { throw new HttpError(500, 'backup_failed', err?.message || '创建备份失败'); }
       store.addEvent({ type: 'backup.created', message: `电脑端创建了本地备份 ${backup.name}`, data: { size: backup.size, sha256: backup.sha256, kind: 'manual' } });
       return sendJson(res, 200, { ok: true, backup: { name: backup.name, size: backup.size, sha256: backup.sha256, createdAt: backup.createdAt, manifest: backup.manifest } });
@@ -1218,7 +1230,7 @@ export function createGateway(options = {}) {
       try { backupFile = resolveBackupFile(dataDir, decodeURIComponent(m[1])); } catch (err) { throw new HttpError(404, 'backup_not_found', err?.message || '备份不存在'); }
       const st = fs.statSync(backupFile);
       res.writeHead(200, baseHeaders({
-        'Content-Type': 'application/gzip', 'Content-Length': st.size, 'Cache-Control': 'no-store',
+        'Content-Type': 'application/octet-stream', 'Content-Length': st.size, 'Cache-Control': 'no-store',
         'Content-Disposition': `attachment; filename="${path.basename(backupFile)}"`
       }));
       const backupStream = fs.createReadStream(backupFile);
