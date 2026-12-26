@@ -1,6 +1,6 @@
 /* 芙芙 PWA Service Worker：只缓存界面外壳，不缓存任何 /api/ 或 /admin/ 请求。
    电脑离线时，手机仍能从缓存打开应用并显示“请启动电脑”的提示。 */
-const CACHE = 'jinshan-shell-v0.6.0-r1';
+const CACHE = 'jinshan-shell-v0.6.1-r1';
 const PRECACHE = [
   '/',
   '/index.html',
@@ -8,6 +8,7 @@ const PRECACHE = [
   '/app.js',
   '/notice.js',
   '/markdown.js',
+  '/vendor/qrcode.mjs',
   '/manifest.webmanifest',
   '/icons/icon.svg',
   '/icons/favicon-64.png',
@@ -37,17 +38,23 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/api/') || url.pathname === '/api' || url.pathname === '/admin' || url.pathname.startsWith('/admin/')) return;
 
   if (req.mode === 'navigate') {
-    event.respondWith(
-      fetch(req)
-        .then((res) => {
-          if (res && res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE).then((cache) => cache.put('/index.html', copy)).catch(() => {});
-          }
-          return res;
-        })
-        .catch(async () => (await caches.match('/index.html')) || (await caches.match('/')) || new Response('<!doctype html><meta charset="utf-8"><title>芙芙</title><p>电脑当前离线，请启动电脑端及 AI 配置。</p>', { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }))
-    );
+    // 导航也先返回已缓存外壳：公网慢时立即显示界面，再在后台取新 HTML 更新缓存。
+    // 首次安装没有缓存时才等待网络；API 请求从不缓存，仍需电脑在线并完成认证才能看聊天。
+    const network = fetch(req).then(async (res) => {
+      if (res && res.ok) {
+        const cache = await caches.open(CACHE);
+        await cache.put('/index.html', res.clone());
+      }
+      return res;
+    }).catch(() => null);
+    event.waitUntil(network);
+    event.respondWith((async () => {
+      const cached = await caches.match('/index.html');
+      if (cached) return cached;
+      const fresh = await network;
+      if (fresh && fresh.ok) return fresh;
+      return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>芙芙</title><body style="background:#08111f;color:#eef8ff;font-family:sans-serif;padding:32px"><h2>芙芙</h2><p>第一次打开需要连接电脑；已有缓存时会立即显示界面。</p></body>', { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+    })());
     return;
   }
 

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, execFile } from 'node:child_process';
 import { ConfigStore, APP_ID, APP_NAME, VERSION, randomId } from './src/config.mjs';
@@ -209,6 +210,7 @@ export function createGateway(options = {}) {
   const staticDir = options.staticDir || PUBLIC_DIR;
   const onRestoreRequested = typeof options.onRestoreRequested === 'function' ? options.onRestoreRequested : null;
   let guiRestoreBusy = false;
+  const staticGzipCache = new Map();
   // 数据安全优先：旧版本首次被新版本打开时，先做 SQLite 一致性升级前快照，失败则不继续迁移。
   try { backupBeforeUpgradeIfNeeded(dataDir, VERSION, logger); } catch (err) { throw new Error(`升级前自动备份失败，已停止加载以保护原始数据：${err?.message || err}`); }
   const config = new ConfigStore(dataDir, env);
@@ -506,6 +508,7 @@ export function createGateway(options = {}) {
         device: session.device,
         server: { id: APP_ID, name: config.serverName, version: VERSION },
         models: config.toPublicList(),
+        assistants: publicAssistants(),
         defaultModelId: config.getEnabledModel()?.id || null,
         capabilities: { canCreateInvitations: session.account.role === 'admin', totpEnabled: !!store.getAccount(session.account.id)?.totp_enabled_at }
       });
@@ -1414,13 +1417,31 @@ export function createGateway(options = {}) {
   function sendFile(req, res, file, stat = null) {
     const ext = path.extname(file).toLowerCase();
     const isHtml = ext === '.html';
+    const type = MIME[ext] || 'application/octet-stream';
     const headers = baseHeaders({
-      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Content-Type': type,
       'Cache-Control': ext === '.png' || ext === '.svg' ? 'public, max-age=86400' : 'no-cache'
     });
     if (isHtml || file.endsWith(`${path.sep}admin${path.sep}index.html`)) headers['Content-Security-Policy'] = CSP;
     fs.stat(file, (err, st) => {
       if (err) { sendError(res, 404, 'not_found', '文件不存在。'); return; }
+      // 经 Funnel 的手机首次加载/版本更新：文本资源 gzip 可显著减少传输量；内存缓存按 mtime+size 校验。
+      const compressible = /^(text\/|application\/(?:json|manifest\+json|javascript)|image\/svg\+xml)/.test(type);
+      const wantsGzip = compressible && st.size > 800 && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+      if (wantsGzip) {
+        const key = `${file}|${st.mtimeMs}|${st.size}`;
+        let gz = staticGzipCache.get(key);
+        if (!gz) {
+          try { gz = zlib.gzipSync(fs.readFileSync(file), { level: 6 }); } catch { gz = null; }
+          if (gz) { if (staticGzipCache.size > 120) staticGzipCache.clear(); staticGzipCache.set(key, gz); }
+        }
+        if (gz) {
+          headers['Content-Encoding'] = 'gzip'; headers['Vary'] = 'Accept-Encoding'; headers['Content-Length'] = gz.length;
+          res.writeHead(200, headers);
+          if ((req.method || 'GET') === 'HEAD') { res.end(); return; }
+          res.end(gz); return;
+        }
+      }
       headers['Content-Length'] = st.size;
       res.writeHead(200, headers);
       if ((req.method || 'GET') === 'HEAD') { res.end(); return; }

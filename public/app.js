@@ -11,7 +11,7 @@ const LS = {
   hidden: 'jinshan.hidden.v1',
   settings: 'jinshan.settings.v1'
 };
-const VERSION = '0.6.0';
+const VERSION = '0.6.1';
 
 const state = {
   token: localStorage.getItem(LS.token) || '',
@@ -338,6 +338,7 @@ function applyMe(me) {
   state.models = Array.isArray(me.models) ? me.models : [];
   state.defaultModelId = me.defaultModelId || defaultModelId();
   state.totpEnabled = !!me.capabilities?.totpEnabled;
+  if (Array.isArray(me.assistants)) state.assistants = me.assistants;
   localStorage.setItem(LS.device, JSON.stringify(state.device));
   if (!state.models.some((m) => m.id === state.selectedModelId)) {
     const active = getActive();
@@ -1775,7 +1776,6 @@ async function boot() {
     const me = await api('/api/me');
     state.health = 'ready';
     applyMe(me);
-    try { const ap = await api('/api/assistants'); state.assistants = Array.isArray(ap.assistants) ? ap.assistants : []; } catch { state.assistants = []; }
     updateConnFromModels();
     renderAll();
     showApp();

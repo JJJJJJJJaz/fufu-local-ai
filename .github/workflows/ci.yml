@@ -42,6 +42,7 @@ jobs:
           node tests/security.test.mjs
           node tests/totp.test.mjs
           node tests/gui-restore.test.mjs
+          node tests/performance.test.mjs
 
   windows-dpapi-and-model-supervisor:
     name: Windows DPAPI / local model supervisor
@@ -84,6 +85,8 @@ jobs:
         run: node tests/frontend-upgrade-browser.mjs
       - name: TOTP enrollment, recovery codes, login challenge and disable
         run: node tests/totp-browser.mjs
+      - name: Mobile cached-first startup performance under emulated latency
+        run: node tests/performance-browser.mjs
       - name: Upload synthetic screenshots on failure or success
         if: always()
         uses: actions/upload-artifact@v4
