@@ -27,8 +27,13 @@ export class Store {
         finish_reason TEXT, error_code TEXT, error_message TEXT, message_id INTEGER
       );
       CREATE UNIQUE INDEX IF NOT EXISTS idx_generation_one_running ON generation_jobs(conversation_id) WHERE status = 'running';
+      CREATE TABLE IF NOT EXISTS generation_chunks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, kind TEXT NOT NULL, delta_text TEXT NOT NULL, created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_generation_chunks_job ON generation_chunks(job_id, id);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, strftime('%s','now') * 1000);
-      PRAGMA user_version = 1;`);
+      INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, strftime('%s','now') * 1000);
+      PRAGMA user_version = 2;`);
     // v0.8 管理员可信设备：仅存公钥与一次性挑战，绝无私钥/生物识别数据。设备删除随账户级联。
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS admin_trusted_credentials (
@@ -268,19 +273,44 @@ export class Store {
   updateGenerationJob(id, { content, reasoning, now = Date.now() }) {
     this.db.prepare("UPDATE generation_jobs SET content = ?, reasoning = ?, updated_at = ? WHERE id = ? AND status = 'running'").run(content, reasoning, now, id);
   }
+  appendGenerationChunk(jobId, kind, text, now = Date.now()) {
+    if (!text) return false;
+    this.db.prepare('INSERT INTO generation_chunks(job_id, kind, delta_text, created_at) VALUES (?, ?, ?, ?)').run(jobId, kind, text, now);
+    this.db.prepare('UPDATE generation_jobs SET updated_at = ? WHERE id = ?').run(now, jobId); return true;
+  }
+  getGenerationSnapshot(job) {
+    const chunks = this.db.prepare('SELECT kind, delta_text FROM generation_chunks WHERE job_id = ? ORDER BY id').all(job.id);
+    let content = ''; let reasoning = ''; for (const c of chunks) { if (c.kind === 'content') content += c.delta_text; else if (c.kind === 'reasoning') reasoning += c.delta_text; }
+    // 兼容 v0.11.0 初版整段快照任务。
+    if (!chunks.length) { content = job.content || ''; reasoning = job.reasoning || ''; }
+    return { content, reasoning };
+  }
   finishGenerationJob(id, { status, finishReason = null, errorCode = null, errorMessage = null, messageId = null, now = Date.now() }) {
-    this.db.prepare('UPDATE generation_jobs SET status = ?, finish_reason = ?, error_code = ?, error_message = ?, message_id = ?, updated_at = ?, completed_at = ? WHERE id = ? AND status = ?').run(status, finishReason, errorCode, errorMessage, messageId, now, now, id, 'running');
+    // 终态不再保留第二份回答正文：最终消息（或恢复占位）已经落库，chunks 同时清除。
+    this.db.prepare("UPDATE generation_jobs SET status = ?, finish_reason = ?, error_code = ?, error_message = ?, message_id = ?, updated_at = ?, completed_at = ?, content = '', reasoning = '' WHERE id = ? AND status = 'running'").run(status, finishReason, errorCode, errorMessage, messageId, now, now, id);
+    this.db.prepare('DELETE FROM generation_chunks WHERE job_id = ?').run(id);
+  }
+  pruneGenerationJobs({ now = Date.now(), retentionMs = 7 * 24 * 60 * 60_000 } = {}) {
+    const cutoff = now - Math.max(60_000, retentionMs);
+    const old = this.db.prepare("SELECT id FROM generation_jobs WHERE status <> 'running' AND message_id IS NOT NULL AND completed_at IS NOT NULL AND completed_at < ?").all(cutoff);
+    if (!old.length) return 0;
+    const delChunks = this.db.prepare('DELETE FROM generation_chunks WHERE job_id = ?'); const delJob = this.db.prepare("DELETE FROM generation_jobs WHERE id = ? AND status <> 'running'");
+    this.db.exec('BEGIN IMMEDIATE'); try { for (const j of old) { delChunks.run(j.id); delJob.run(j.id); } this.db.exec('COMMIT'); } catch (err) { try { this.db.exec('ROLLBACK'); } catch {} throw err; } return old.length;
+  }
+  maintenance() {
+    try { this.db.exec('PRAGMA optimize;'); const r = this.db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get(); return r || true; } catch { return null; }
   }
   /** 仅在新进程启动时调用：将 last known partial 转成可显示的中断助手消息；已完成/已停任务不动。 */
   recoverInterruptedGenerations(now = Date.now()) {
     const rows = this.db.prepare("SELECT * FROM generation_jobs WHERE status = 'running'").all(); const recovered = [];
     for (const job of rows) {
       const existing = this.db.prepare('SELECT id FROM messages WHERE conversation_id = ? AND role = ? AND created_at >= ? ORDER BY id DESC LIMIT 1').get(job.conversation_id, 'assistant', job.created_at);
-      let messageId = existing?.id || null;
-      if (!messageId) {
+      const snapshot = this.getGenerationSnapshot(job); let messageId = existing?.id || null;
+      // 首次快照前中断：仅记录 interrupted 元数据，不制造空白正常助手气泡；前端由 generation 快照接口显示中断状态。
+      if (!messageId && (snapshot.content || snapshot.reasoning)) {
         const conv = this.getConversation(job.conversation_id);
         if (conv) {
-          messageId = this.addMessage({ conversationId: job.conversation_id, role: 'assistant', content: job.content || '', reasoning: job.reasoning || '', modelId: job.model_id, now, elapsedMs: Math.max(0, now - job.created_at), finishReason: 'interrupted', aborted: true, errorCode: 'host_restarted', errorMessage: '主机停止或重启，已保留中断前保存的部分回答；可重新生成。' });
+          messageId = this.addMessage({ conversationId: job.conversation_id, role: 'assistant', content: snapshot.content, reasoning: snapshot.reasoning, modelId: job.model_id, now, elapsedMs: Math.max(0, now - job.created_at), finishReason: 'interrupted', aborted: true, errorCode: 'host_restarted', errorMessage: '主机停止或重启，已保留中断前保存的部分回答；可重新生成。' });
           this.updateConversation(job.conversation_id, { updatedAt: now }, now);
         }
       }

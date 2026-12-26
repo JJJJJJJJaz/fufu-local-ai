@@ -215,6 +215,8 @@ export function createGateway(options = {}) {
   // 正在生成回答的会话（只在电脑端进程内）：HTTP 连接断开不等于任务取消；显式 Stop 才中止上游。
   const activeGenerations = new Map();
   let shuttingDown = false;
+  let completedSinceMaintenance = 0;
+  const maintenanceInterval = setInterval(() => { try { store.pruneGenerationJobs({ retentionMs: Math.max(60_000, Number(env.FUFU_JOB_RETENTION_MS) || 7 * 24 * 60 * 60_000) }); store.maintenance(); } catch (err) { logger.warn?.('[fufu] periodic maintenance failed:', err?.message || err); } }, Math.max(5000, Number(env.FUFU_MAINTENANCE_INTERVAL_MS) || 30 * 60_000)); maintenanceInterval.unref?.();
   const forcedAdminTrustedOnly = options.adminTrustedOnly === true || env.FUFU_ADMIN_TRUSTED_ONLY === '1';
   const remoteAdminRequested = options.allowRemoteAdmin === true || env.FUFU_ADMIN_ALLOW_REMOTE === '1';
   let adminTrustedOnly = forcedAdminTrustedOnly;
@@ -860,6 +862,17 @@ export function createGateway(options = {}) {
       }
     }
 
+    m = /^\/api\/conversations\/([A-Za-z0-9_]+)\/generation$/.exec(pathname);
+    if (m && method === 'GET') {
+      const session = authSession(req); requireOwnedConversation(m[1], session.account.id);
+      const job = store.db.prepare('SELECT * FROM generation_jobs WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 1').get(m[1]);
+      if (!job) return sendJson(res, 200, { ok: true, generation: null });
+      let content = ''; let reasoning = '';
+      if (job.status === 'running') ({ content, reasoning } = store.getGenerationSnapshot(job));
+      else if (job.message_id) { const msg = store.getMessage(job.message_id); content = msg?.content || ''; reasoning = msg?.reasoning || ''; }
+      return sendJson(res, 200, { ok: true, generation: { id: job.id, status: job.status, active: job.status === 'running', content, reasoning, createdAt: job.created_at, updatedAt: job.updated_at, completedAt: job.completed_at || null, finishReason: job.finish_reason || null, errorCode: job.error_code || null, errorMessage: job.error_message || null, messageId: job.message_id || null } });
+    }
+
     if (pathname === '/api/chat/stop' && method === 'POST') {
       const session = authSession(req); const body = await readJson(req, 4096); const id = String(body.conversationId || '');
       if (id) requireOwnedConversation(id, session.account.id);
@@ -902,7 +915,10 @@ export function createGateway(options = {}) {
     if (!model) throw new HttpError(400, 'model_not_available', '电脑端还没有启用可用的模型，请先在电脑上配置。');
     if (conv && activeGenerations.has(conv.id)) throw new HttpError(409, 'generation_in_progress', '这段对话正在生成回答，请等待完成或先停止当前任务；不能同时提交两条。');
 
-    let userMsgId = null;
+    const generationJobId = randomId('gen', 10); const generationStartedAt = Date.now(); let userMsgId = null;
+    // 输入持久化与 running 任务占用同一事务：任何校验/唯一约束失败都回滚，不留孤立用户消息或丢失被重生成的旧回答。
+    store.db.exec('BEGIN IMMEDIATE');
+    try {
     if (regenerate) {
       let last = store.getLastMessage(conv.id);
       if (!last) throw new HttpError(400, 'nothing_to_regenerate', '这段对话还没有可以重新生成的回答。');
@@ -924,10 +940,11 @@ export function createGateway(options = {}) {
       store.updateConversation(conv.id, patch, now);
       conv = store.getConversation(conv.id);
     }
+    if (!store.startGenerationJob({ id: generationJobId, conversationId: conv.id, accountId: account.id, modelId: model.id, now: generationStartedAt })) throw new HttpError(409, 'generation_in_progress', '这段对话正在生成回答，不能同时提交两条。');
+    store.db.exec('COMMIT');
+    } catch (err) { try { store.db.exec('ROLLBACK'); } catch { /* ignore */ } if (err instanceof HttpError) throw err; throw new HttpError(409, 'generation_conflict', '创建生成任务失败，消息未写入，请重试。'); }
 
     const userMessage = store.getMessage(userMsgId);
-    const generationJobId = randomId('gen', 10); const generationStartedAt = Date.now();
-    if (!store.startGenerationJob({ id: generationJobId, conversationId: conv.id, accountId: account.id, modelId: model.id, now: generationStartedAt })) throw new HttpError(409, 'generation_in_progress', '这段对话正在生成回答，不能同时提交两条。');
     let activeRows = validMemoryRows(store.getMessagesAfter(conv.id, conv.summary_until_id || 0));
     if (!activeRows.length || activeRows[activeRows.length - 1].role !== 'user') {
       throw new HttpError(400, 'nothing_to_send', '没有可发送给模型的内容。');
@@ -1063,7 +1080,7 @@ export function createGateway(options = {}) {
     let firstToken = false;
     let streamError = null;
     let mainTimedOut = false;
-    let lastPartialPersistAt = 0;
+    let lastPartialPersistAt = 0; let persistedContentChars = 0; let persistedReasoningChars = 0;
 
     if ((!clientGone || backgroundMode) && !stopRequested) {
       const mainController = new AbortController();
@@ -1076,7 +1093,14 @@ export function createGateway(options = {}) {
             if (ev.type === 'content') { content += ev.content; sse({ type: 'content', content: ev.content }); }
             else { reasoning += ev.content; sse({ type: 'reasoning', content: ev.content }); }
             const nowTick = Date.now();
-            if (nowTick - lastPartialPersistAt >= Math.max(100, Number(env.FUFU_PARTIAL_FLUSH_MS) || 1000)) { lastPartialPersistAt = nowTick; try { store.updateGenerationJob(generationJobId, { content, reasoning, now: nowTick }); } catch (persistErr) { logError('[fufu] partial snapshot failed:', persistErr?.message || persistErr); } }
+            if (nowTick - lastPartialPersistAt >= Math.max(100, Number(env.FUFU_PARTIAL_FLUSH_MS) || 1000)) {
+              lastPartialPersistAt = nowTick;
+              try {
+                // 只追加自上次快照后的增量到 chunks，避免长回答整段 UPDATE 的平方级写放大。
+                if (content.length > persistedContentChars) { store.appendGenerationChunk(generationJobId, 'content', content.slice(persistedContentChars), nowTick); persistedContentChars = content.length; }
+                if (reasoning.length > persistedReasoningChars) { store.appendGenerationChunk(generationJobId, 'reasoning', reasoning.slice(persistedReasoningChars), nowTick); persistedReasoningChars = reasoning.length; }
+              } catch (persistErr) { logError('[fufu] partial chunk failed:', persistErr?.message || persistErr); }
+            }
           } else if (ev.type === 'usage') {
             usage = ev.usage;
           } else if (ev.type === 'finish') {
@@ -1109,13 +1133,24 @@ export function createGateway(options = {}) {
 
     if (!usage && (content || reasoning)) usage = estimateUsage(outboundMessages, content, reasoning);
     const completedAt = Date.now();
-    const assistantId = store.addMessage({
-      conversationId: conv.id, role: 'assistant', content, reasoning, modelId: model.id, now: completedAt,
-      elapsedMs, ttftMs, finishReason: outcome === 'aborted' ? 'aborted' : (outcome === 'error' && !finishReason ? 'error' : (finishReason || 'stop')),
-      aborted: outcome === 'aborted', errorCode, errorMessage, usage
-    });
     const jobFinalStatus = outcome === 'ok' ? 'completed' : outcome === 'aborted' ? 'aborted' : 'failed';
-    store.finishGenerationJob(generationJobId, { status: jobFinalStatus, finishReason: outcome, errorCode, errorMessage, messageId: assistantId, now: completedAt });
+    let assistantId;
+    // 最终消息 + 任务终态 + 清空增量正文在同一事务，避免双重存储或半完成缝隙。
+    store.db.exec('BEGIN IMMEDIATE');
+    try {
+      assistantId = store.addMessage({
+        conversationId: conv.id, role: 'assistant', content, reasoning, modelId: model.id, now: completedAt,
+        elapsedMs, ttftMs, finishReason: outcome === 'aborted' ? 'aborted' : (outcome === 'error' && !finishReason ? 'error' : (finishReason || 'stop')),
+        aborted: outcome === 'aborted', errorCode, errorMessage, usage
+      });
+      store.finishGenerationJob(generationJobId, { status: jobFinalStatus, finishReason: outcome, errorCode, errorMessage, messageId: assistantId, now: completedAt });
+      store.db.exec('COMMIT');
+    } catch (finalizeErr) { try { store.db.exec('ROLLBACK'); } catch { /* ignore */ } logError('[fufu] finalize generation failed:', finalizeErr?.message || finalizeErr); throw finalizeErr; }
+    completedSinceMaintenance++;
+    if (completedSinceMaintenance >= Math.max(1, Number(env.FUFU_MAINTENANCE_EVERY_JOBS) || 50)) {
+      completedSinceMaintenance = 0;
+      try { store.pruneGenerationJobs({ now: completedAt, retentionMs: Math.max(60_000, Number(env.FUFU_JOB_RETENTION_MS) || 7 * 24 * 60 * 60_000) }); store.maintenance(); } catch (maintErr) { logger.warn?.('[fufu] post-job maintenance failed:', maintErr?.message || maintErr); }
+    }
     const assistantRow = store.getMessage(assistantId);
     store.updateConversation(conv.id, { modelId: model.id, updatedAt: completedAt }, completedAt);
     conv = store.getConversation(conv.id);
@@ -1729,7 +1764,9 @@ export function createGateway(options = {}) {
     async close() {
       if (server.listening) shuttingDown = true;
       const closed = server.listening ? new Promise((resolve) => server.close(() => resolve())) : Promise.resolve();
-      const graceMs = Math.max(0, Number(env.FUFU_SHUTDOWN_GRACE_MS ?? options.shutdownGraceMs) || 25000);
+      const rawGrace = env.FUFU_SHUTDOWN_GRACE_MS ?? options.shutdownGraceMs;
+      const parsedGrace = rawGrace === undefined || rawGrace === null || rawGrace === '' ? NaN : Number(rawGrace);
+      const graceMs = Number.isFinite(parsedGrace) && parsedGrace >= 0 ? parsedGrace : 25000;
       if (activeGenerations.size && graceMs > 0) {
         // 停止接新任务，给正在生成的回答有限宽限；不无限等待挂起 SSE。
         const deadline = Date.now() + graceMs;
@@ -1737,6 +1774,7 @@ export function createGateway(options = {}) {
       }
       for (const entry of activeGenerations.values()) { try { entry.abort(); } catch { /* ignore */ } }
       if (activeGenerations.size) { const until = Date.now() + 800; while (activeGenerations.size && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 20)); }
+      clearInterval(maintenanceInterval);
       try { server.closeAllConnections?.(); } catch { /* ignore */ }
       await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 500))]);
       try { if (JSON.parse(fs.readFileSync(path.join(dataDir, 'gateway.lock'), 'utf8')).pid === process.pid) fs.unlinkSync(path.join(dataDir, 'gateway.lock')); } catch { /* ignore */ }
