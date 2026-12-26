@@ -2,7 +2,7 @@
 
 /**
  * 芙芙启动器 · Electron 主进程
- * 负责：托盘、桌面控制台窗口、启动/停止本地网关、可选开机自启与阻止睡眠。
+ * 负责：托盘、桌面控制台窗口、启动/停止本地网关、自动检查/拉起本地模型、可选开机自启与阻止睡眠。
  * 不包含任何模型、账户或密钥；真实数据始终位于用户数据目录之外/独立 data 目录。
  */
 const { app, BrowserWindow, Tray, Menu, dialog, shell, nativeImage, powerSaveBlocker } = require('electron');
@@ -27,6 +27,11 @@ let gatewayStartedByUs = false;
 let isQuitting = false;
 let sleepBlockerId = null;
 let lastError = '';
+let modelSupervisor = null;
+let modelSplash = null;
+let modelState = { phase: 'idle', summary: '本地模型：尚未检查', results: [] };
+let quitCleanupInProgress = false;
+let allowQuit = false;
 function dbg(message) {
   if (!SMOKE_RESULT) return;
   try { fs.appendFileSync(SMOKE_RESULT + '.log', `${new Date().toISOString()} ${message}\n`, 'utf8'); } catch { /* ignore */ }
@@ -55,6 +60,130 @@ function writeSmoke(extra = {}) {
 }
 
 let DATA_DIR = '';
+
+function closeModelSplash() {
+  if (modelSplash && !modelSplash.isDestroyed()) { try { modelSplash.close(); } catch { /* ignore */ } }
+  modelSplash = null;
+}
+
+async function showModelSplash(title, detail) {
+  if (SMOKE) return;
+  try {
+    if (!modelSplash || modelSplash.isDestroyed()) {
+      modelSplash = new BrowserWindow({
+        width: 448, height: 556, resizable: false, maximizable: false, fullscreenable: false,
+        frame: false, show: false, center: true, alwaysOnTop: true, skipTaskbar: true,
+        title: `${PRODUCT} · 正在启动本地模型`, backgroundColor: '#08111f',
+        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false }
+      });
+      modelSplash.once('ready-to-show', () => { if (modelSplash && !modelSplash.isDestroyed()) modelSplash.show(); });
+      modelSplash.on('closed', () => { modelSplash = null; });
+      await modelSplash.loadFile(path.join(APP_ROOT, 'splash.html'));
+    }
+    await updateModelSplash(title, detail, 'working');
+  } catch (err) { dbg('splash error ' + (err?.message || err)); }
+}
+
+async function updateModelSplash(text, detail, state = 'working') {
+  if (SMOKE || !modelSplash || modelSplash.isDestroyed()) return;
+  try {
+    await modelSplash.webContents.executeJavaScript(`window.setFufuStatus && window.setFufuStatus(${JSON.stringify(text)}, ${JSON.stringify(detail || '')}, ${JSON.stringify(state)})`);
+  } catch { /* ignore */ }
+}
+
+/**
+ * 启动时自动检查并拉起 <dataDir>/model-services.json 中配置的本地模型。
+ * 未配置时立即返回；失败时保留网关启动并显示明确错误与日志路径，绝不静默让手机一直等待。
+ */
+async function startModelServices() {
+  let mod;
+  try { mod = await import(pathToFileURL(path.join(APP_ROOT, 'src', 'model-launcher.mjs')).href); }
+  catch (err) {
+    const message = `本地模型自动启动模块加载失败：${err?.message || err}`;
+    modelState = { phase: 'error', summary: '本地模型：模块加载失败', detail: message, results: [] };
+    refreshTray();
+    return { configured: 0, results: [], failures: [{ id: 'module', name: '本地模型自动启动', status: 'failed', error: message }] };
+  }
+  try {
+    const configured = mod.loadModelServices(DATA_DIR);
+    if (!configured.length) {
+      modelState = { phase: 'not-configured', summary: '本地模型：未配置自动启动', results: [] };
+      dbg('model auto-start not configured');
+      refreshTray();
+      return { configured: 0, results: [], failures: [] };
+    }
+    if (!modelSupervisor) modelSupervisor = new mod.ModelSupervisor({ dataDir: DATA_DIR });
+    const names = configured.map((s) => s.name).join('、');
+    modelState = { phase: 'starting', summary: `本地模型：正在检查 ${names}…`, results: [] };
+    refreshTray();
+    await showModelSplash('正在唤醒本地模型…', `${names} · 检查服务是否已运行`);
+    let lastSplashAt = 0;
+    let lastTrayAt = 0;
+    const result = await modelSupervisor.ensureAll((update) => {
+      if (update.status === 'starting') {
+        const sec = Math.max(0, Math.round((update.elapsedMs || 0) / 1000));
+        modelState = { phase: 'starting', summary: `本地模型：正在加载 ${update.name}${sec >= 2 ? `（已等待 ${sec} 秒）` : ''}`, results: [] };
+        const now = Date.now();
+        if (now - lastSplashAt > 750) {
+          lastSplashAt = now;
+          updateModelSplash('正在唤醒本地模型…', `${update.name}${sec >= 2 ? ` · 已等待 ${sec} 秒` : ' · 首次加载可能需要几十秒'}`, 'working');
+        }
+        if (now - lastTrayAt > 1600) { lastTrayAt = now; refreshTray(); }
+      } else if (update.status === 'already-running') {
+        dbg(`model reused: ${update.id}`);
+        updateModelSplash('本地模型已在线，直接复用…', `${update.name} · 不重复启动，不额外占用显存`, 'done');
+      } else if (update.status === 'started') {
+        dbg(`model started: ${update.id} pid=${update.pid} elapsed=${update.elapsedMs}`);
+        updateModelSplash('本地模型已就绪', `${update.name} · 用时 ${(update.elapsedMs / 1000).toFixed(1)} 秒，正在打开控制台`, 'done');
+      } else if (update.status === 'failed') {
+        dbg(`model failed: ${update.id} ${update.error || ''}`);
+      }
+    });
+    if (result.configured === 0) {
+      modelState = { phase: 'not-configured', summary: '本地模型：未配置自动启动', results: [] };
+      closeModelSplash(); refreshTray();
+      return result;
+    }
+    if (result.failures.length) {
+      modelState = { phase: 'error', summary: '本地模型：启动失败（托盘可重试）', detail: result.failures.map((f) => `${f.name}：${f.error || '未知错误'}`).join('\n'), results: result.results };
+      await updateModelSplash('本地模型启动失败', result.failures[0].error || '请查看模型日志', 'error');
+      await new Promise((r) => setTimeout(r, 550));
+      closeModelSplash(); refreshTray();
+      if (!SMOKE) {
+        const detail = result.failures.map((f) => `● ${f.name}：${f.error || '未知错误'}${f.logPath ? '\n  日志：' + f.logPath : ''}${f.logTail ? '\n  ' + f.logTail.split(/\r?\n/).slice(-4).join('\n  ') : ''}`).join('\n\n');
+        try { await dialog.showMessageBox({ type: 'error', title: PRODUCT, message: '本地模型未能自动启动', detail: `${detail}\n\n芙芙网关仍会继续启动。请检查模型文件、显卡驱动/显存或 model-services.json；修复后可在系统托盘右键选择「重试自动启动本地模型」。`, buttons: ['知道了'], noLink: true }); } catch { /* ignore */ }
+      }
+      return result;
+    }
+    const startedN = result.results.filter((r) => r.status === 'started').length;
+    const reusedN = result.results.filter((r) => r.status === 'already-running').length;
+    modelState = {
+      phase: 'ready',
+      summary: `本地模型：已就绪（${startedN ? `本次自动启动 ${startedN} 个` : `复用已运行 ${reusedN} 个`}）`,
+      results: result.results
+    };
+    dbg('model ready ' + JSON.stringify(result.results));
+    await updateModelSplash('本地模型已就绪', `${result.results.map((r) => r.name).join('、')} · 正在打开电脑控制台`, 'done');
+    await new Promise((r) => setTimeout(r, 650));
+    closeModelSplash(); refreshTray();
+    return result;
+  } catch (err) {
+    const message = String(err?.message || err);
+    modelState = { phase: 'error', summary: '本地模型：启动失败（托盘可重试）', detail: message, results: [] };
+    dbg('model start exception ' + String(err?.stack || err));
+    closeModelSplash(); refreshTray();
+    if (!SMOKE) { try { await dialog.showMessageBox({ type: 'error', title: PRODUCT, message: '本地模型自动启动失败', detail: message, buttons: ['知道了'], noLink: true }); } catch { /* ignore */ } }
+    return { configured: 0, results: [], failures: [{ id: 'config', name: '本地模型自动启动配置', status: 'failed', error: message }] };
+  }
+}
+
+async function retryModelServices() {
+  if (modelState.phase === 'starting') return;
+  const result = await startModelServices();
+  if (result && result.configured > 0 && !result.failures.length && tray) {
+    try { tray.displayBalloon({ title: PRODUCT, content: `本地模型已就绪：${result.results.map((r) => r.name).join('、')}` }); } catch { /* ignore */ }
+  }
+}
 
 async function pingGateway(timeoutMs = 900) {
   try {
@@ -161,7 +290,7 @@ async function openConsole() {
   mainWindow.once('ready-to-show', () => { mainWindow.show(); if (SMOKE) setTimeout(() => app.quit(), 700); });
   mainWindow.webContents.on('did-finish-load', () => {
     if (!SMOKE) return;
-    try { fs.writeFileSync(SMOKE_RESULT, JSON.stringify({ ok: true, product: PRODUCT, version: app.getVersion(), dataDir: DATA_DIR, port: PORT, gatewayStartedByUs, url: adminUrl('').replace('admin', 'admin'), title: mainWindow.getTitle() }, null, 2), 'utf8'); } catch { /* ignore */ }
+    try { fs.writeFileSync(SMOKE_RESULT, JSON.stringify({ ok: modelState.phase !== 'error', product: PRODUCT, version: app.getVersion(), dataDir: DATA_DIR, port: PORT, gatewayStartedByUs, url: adminUrl(''), title: mainWindow.getTitle(), model: modelState }, null, 2), 'utf8'); } catch { /* ignore */ }
     setTimeout(() => app.quit(), 500);
   });
   mainWindow.webContents.on('did-fail-load', (_e, code, desc) => { lastError = `页面加载失败 ${code}: ${desc}`; if (SMOKE) app.quit(); });
@@ -195,9 +324,18 @@ function setAutoLaunch(enabled) {
 }
 
 function buildTrayMenu() {
-  return Menu.buildFromTemplate([
+  const items = [
     { label: `${PRODUCT} v${app.getVersion()}`, enabled: false },
     { label: `本地网关 127.0.0.1:${PORT}`, enabled: false },
+    { label: modelState.summary || '本地模型：尚未检查', enabled: false },
+  ];
+  if (modelState.phase === 'error') {
+    items.push({ label: '重试自动启动本地模型', click: () => retryModelServices() });
+    items.push({ label: '打开模型日志目录', click: () => { try { shell.openPath(path.join(DATA_DIR, 'logs')); } catch { /* ignore */ } } });
+  } else if (modelState.phase === 'ready') {
+    items.push({ label: '重新检查本地模型', click: () => retryModelServices() });
+  }
+  items.push(
     { type: 'separator' },
     { label: '打开电脑控制台', click: () => openConsole() },
     { label: '在浏览器打开手机网页', click: () => shell.openExternal(`http://${HOST}:${PORT}/`) },
@@ -208,7 +346,8 @@ function buildTrayMenu() {
     { type: 'separator' },
     { label: '重启本地网关', click: async () => { const st = await stopGatewayFromApp(); if (!st.stopped) { dialog.showMessageBox({ type: 'info', title: PRODUCT, message: '当前网关不是由桌面启动器启动的（可能是脚本实例）。请先在原启动窗口按 Ctrl+C 或结束该实例后再重启。' }); return; } try { await ensureGateway(); await openConsole(); } catch (err) { dialog.showErrorBox(PRODUCT, String(err?.message || err)); } refreshTray(); } },
     { label: '退出芙芙启动器', click: () => quitApp() },
-  ]);
+  );
+  return Menu.buildFromTemplate(items);
 }
 
 function refreshTray() {
@@ -223,6 +362,7 @@ async function quitApp() {
   quitting = true; isQuitting = true;
   setSleepBlocking(false);
   try { await stopGatewayFromApp(); } catch { /* ignore */ }
+  try { if (modelSupervisor) await modelSupervisor.stopAllStarted(); } catch { /* ignore */ }
   try { if (tray) tray.destroy(); } catch { /* ignore */ }
   app.quit();
 }
@@ -236,7 +376,7 @@ if (!gotLock) {
     dbg('whenReady');
     DATA_DIR = resolveDataDir();
     if (SMOKE) {
-      try { await openConsole(); } catch (err) { try { fs.writeFileSync(SMOKE_RESULT, JSON.stringify({ ok: false, error: String(err?.message || err), dataDir: DATA_DIR }), 'utf8'); } catch { /* ignore */ } isQuitting = true; app.quit(); }
+      try { await startModelServices(); await openConsole(); } catch (err) { try { fs.writeFileSync(SMOKE_RESULT, JSON.stringify({ ok: false, error: String(err?.message || err), dataDir: DATA_DIR, model: modelState }), 'utf8'); } catch { /* ignore */ } isQuitting = true; app.quit(); }
       return;
     }
     const iconPath = path.join(APP_ROOT, 'public', 'icons', 'icon-192.png');
@@ -245,6 +385,7 @@ if (!gotLock) {
     tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
     tray.on('click', () => openConsole());
     refreshTray();
+    await startModelServices();
     await openConsole();
     refreshTray();
   }).catch((err) => {
@@ -253,12 +394,20 @@ if (!gotLock) {
     if (SMOKE) { try { fs.writeFileSync(SMOKE_RESULT, JSON.stringify({ ok: false, error: lastError }), 'utf8'); } catch { /* ignore */ } app.quit(); }
     else { dialog.showErrorBox(PRODUCT, lastError); app.quit(); }
   });
-  app.on('before-quit', () => {
+  app.on('before-quit', (event) => {
     isQuitting = true;
     // 正常退出/系统关机时同步结束由本启动器拉起的网关子进程；外部脚本实例不受影响。
     if (gatewayProcess && gatewayStartedByUs) {
       try { gatewayProcess.kill(); } catch { /* ignore */ }
       gatewayProcess = null; gatewayStartedByUs = false;
+    }
+    // 模型子进程用 taskkill /T 清理整棵进程树；外部手动启动/复用的模型不会出现在 started 中，绝不被关闭。
+    const stoppable = modelSupervisor && modelSupervisor.started ? [...modelSupervisor.started.values()].filter((r) => r.service.stopWithApp) : [];
+    if (!allowQuit && stoppable.length) {
+      event.preventDefault();
+      if (quitCleanupInProgress) return;
+      quitCleanupInProgress = true;
+      modelSupervisor.stopAllStarted().catch((err) => dbg('stop model error ' + (err?.message || err))).finally(() => { quitCleanupInProgress = false; allowQuit = true; app.quit(); });
     }
   });
   app.on('window-all-closed', (e) => { if (!isQuitting && !quitting) { /* 保持托盘运行 */ } });

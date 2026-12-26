@@ -73,6 +73,7 @@ async function main() {
   // 桌面壳
   fs.mkdirSync(appDir, { recursive: true });
   fs.copyFileSync(path.join(DESKTOP, 'main.cjs'), path.join(appDir, 'main.cjs'));
+  fs.copyFileSync(path.join(DESKTOP, 'splash.html'), path.join(appDir, 'splash.html'));
   const dPkg = JSON.parse(fs.readFileSync(path.join(DESKTOP, 'package.json'), 'utf8'));
   delete dPkg.devDependencies; delete dPkg.scripts;
   fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify(dPkg, null, 2) + '\n', 'utf8');

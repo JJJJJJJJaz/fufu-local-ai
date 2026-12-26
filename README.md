@@ -164,6 +164,7 @@ Android Chrome 菜单「添加到主屏幕 / 安装应用」；iPhone Safari 分
 - 系统托盘常驻：点击图标重新打开控制台；右键可打开手机网页、打开数据目录。
 - 自动启动网关子进程（独立现代 Node.js，支持 `node:sqlite`）；退出启动器时同步结束由它拉起的网关。若检测到脚本实例已在 8787 端口运行，会直接复用而不会重复启动或强行结束它。
 - 可选「开机自动启动」「阻止系统睡眠」；可重启由桌面壳管理的本地网关。
+- **本地模型自动启动**：启动时先按 `<dataDir>/model-services.json` 健康检查；模型已在线直接复用，未运行则自动拉起对应服务，显示水蓝启动进度窗，等健康端点确认模型已加载后才启动网关并打开控制台。模型进程日志在 `data/logs/model-<id>.out.log`；若失败显示原因/日志位置并仍可打开控制台排查。托盘显示模型状态，失败时可右键“重试自动启动本地模型”。退出桌面应用时只停止由本次启动器拉起的模型进程树；外部手动启动/复用的模型不会被关闭。
 - 单文件安装包 `Fufu-Setup-0.1.0.exe`：WinForms 安装向导（可选择目录、进度条、完成后启动），释放运行时与网关源码到安装目录，创建桌面与开始菜单快捷方式，并注册当前用户的卸载项；`FufuUninstall.exe` 卸载程序并保留用户数据。
 - 数据目录选择顺序：`FUFU_DATA_DIR` / `JINSHAN_DATA_DIR` 环境变量 → `%APPDATA%\FufuLauncher\launcher.json` 的 `dataDir` → 可执行文件同级 `data/`（便携部署）→ 默认 `%APPDATA%\FufuLauncher\data`。
 - 安装包与程序当前未进行商业代码签名，Windows SmartScreen 可能显示“未知发布者”；请只使用版权人 `JJJJJJJJaz` 发布的文件。第三方 Electron/Chromium/Node 运行时保留各自许可文件。
@@ -180,6 +181,24 @@ node scripts/build-windows.mjs --out=dist/win32-x64
 打包脚本也支持复用本机 `%LOCALAPPDATA%\electron\Cache` 中已下载的 Electron zip：`--electron-zip=<路径>`。安装器静默参数（供自动化/测试）：`/S`、`/DIR=<ASCII 安装目录>`、`/NOLAUNCH`、`/NOSHORTCUTS`。若自动安装遇到路径编码问题，可先把安装包复制到纯英文路径再运行；安装后的程序可位于中文目录。
 
 > 本版桌面安装包是 v0.1.0 的首个桌面实现：已验证构建、静默安装、托盘壳启动、自带运行时的本地网关启动/退出清理、真实 DPAPI 个人数据加载与卸载；尚未包含代码签名、自动更新、首次配置向导图形化与多语言安装界面。
+
+### 本地模型自动启动配置
+
+默认不启动任何外部程序。需要自动拉起本地模型的电脑，把 [desktop/model-services.example.json](desktop/model-services.example.json) 复制到数据目录并命名为 `model-services.json`，按自己的模型修改 `name / command / args / cwd / healthUrl / healthJson`，将 `enabled` 改为 `true`。Windows 桌面版数据目录通常是安装目录同级 `data/` 或 `%APPDATA%\FufuLauncher\data`；也可用 `FUFU_DATA_DIR` 显式指定。
+
+| 字段 | 说明 |
+|---|---|
+| `id` | `[A-Za-z0-9_.-]` 组成的服务标识，也用于日志文件名 |
+| `enabled` | 仅显式为 `true`（省略也算启用）才参与；配置错误会明确报错 |
+| `command`、`args` | 直接 `spawn` 的可执行文件与字符串参数数组；不经过 shell，不支持管道/通配符/重定向 |
+| `cwd`、`env` | 可选工作目录与附加环境变量（自动合并当前环境） |
+| `healthUrl` | 就绪判定 HTTP(S) 端点；必须 `2xx` |
+| `healthJson`、`healthContains` | 可选。逐字段匹配 JSON 顶层值 / 要求响应包含指定文本，避免把别的服务误判成目标模型 |
+| `healthHeaders` | 可选 GET 健康检查请求头（如某些 OpenAI 兼容服务需要本地 Bearer 令牌）；不写入日志 |
+| `healthTimeoutMs`、`timeoutMs`、`startupPollMs` | 单次健康请求超时/总等待超时（最长 30 分钟）/轮询间隔；默认 1500 / 180000 / 750 ms |
+| `stopWithApp` | 默认 `true`：仅停止本次启动器自己拉起且未复用外部实例的进程树；设为 `false` 可让模型在退出后继续运行 |
+
+`start.ps1` 脚本启动时若发现同一配置，会先调用 `scripts/model-launch-cli.mjs ensure --data-dir <数据目录>`；脚本启动的模型不会由已退出的脚本自动回收。可用 `node scripts/model-launch-cli.mjs status --data-dir <目录>` 只读查看状态。主程序测试：`node tests/model-launcher.test.mjs` 使用真实子进程模拟冷启动、复用、异常退出、超时清理，不启动真实大模型；个人真机验证另行记录。
 
 ## 手机版：芙芙 Android APK（v0.1.0）
 
@@ -263,11 +282,12 @@ node android\scripts\build-android.mjs --sdk=D:\APP\AndroidSdk --out=android\dis
 ```powershell
 Set-Location <解压后的 v0.1.0 目录>
 
-# 后端 34 项：账户/邀请码/同步/权限/永久删除 12 + 基础 12 + 自动压缩 7 + DPAPI 3
+# 后端及启动监督 37 项：账户/邀请码/同步/权限/永久删除 12 + 基础 12 + 自动压缩 7 + DPAPI 3 + 模型自动启动监督 3
 node tests\accounts.test.mjs
 node tests\relay.test.mjs
 node tests\memory.test.mjs
 node tests\dpapi.test.mjs
+node tests\model-launcher.test.mjs
 
 # 真实无头 Chrome 端到端 36 项（模拟上游）
 node tests\browser-check.mjs
@@ -279,6 +299,7 @@ node tests\demo-server.mjs
 - 账户测试覆盖：默认管理员及哈希、用户名/邀请码注册校验、邀请码跨电脑实例拒绝/一次性/撤销/过期、普通账户无管理权限、同账户多设备完整历史同步、不同账户越权隔离、退出仅撤销当前设备、改密、电脑端改管理员用户名/重置密码/升降角色与最后管理员保护、删除设备保留历史、导出脱敏。
 - 浏览器 E2E 覆盖：手机/电脑首次使用版权与退款声明（含 GitHub 地址与已读记忆）、未登录门槛、手机端管理员邀请码、邀请码注册、手机管理员查看账户并二次确认删除普通账户（管理员行无删除入口）、聊天/流式/停止/刷新恢复、统计与压缩 UI、电脑端账户/设备/模型/对话/日志/设置/关于、修改管理员、电脑端校验用户名后永久删除第二管理员且最后管理员不可删、删除设备/日志/对话、导出、离线提示、无 JS/CSP 异常。
 - 账户删除测试覆盖：未登录/普通用户越权拒绝；手机管理员不能删自己或其他管理员；电脑端可删管理员但禁止删除最后可用管理员；被删账户旧令牌立即 401、密码登录失败；设备、对话、消息、私有日志级联清理；未使用邀请码删除、历史邀请码去关联；其他账户不受影响；重复/不存在返回 404。
+- 模型启动监督测试覆盖：无配置不启动/禁用忽略/非法配置明确报错；真实子进程冷启动等待健康端点；已运行复用；退出仅关闭自己拉起的进程；进程提前退出、可执行文件缺失、等待超时均返回原因并清理子进程。
 - DPAPI 相关测试仅能在 Windows 当前用户下运行；加解密只能在本机同一用户生效。
 - Android APK 已完成编译、资源/签名/哈希静态验证；尚未做真机安装、Android System WebView 版本兼容、触控/键盘/深色模式或 Funnel 蜂窝网络实测。
 - 真实模型质量、速度与长上下文表现取决于你接入的服务和硬件，本项目不附带也不承诺特定模型/供应商结果。
@@ -288,7 +309,7 @@ node tests\demo-server.mjs
 - 不包含备份恢复/导入；导出为单向 JSON。
 - 不做并发排队/配额、账户自助删除界面、云端中转、复杂计费、多租户隔离。
 - 手机优先使用网页/PWA；Android WebView APK v0.1.0 已构建（依赖电脑网关，非本地推理 App），尚无 iOS IPA、离线模型、推送通知/后台常驻服务；待真机验证后再扩大分发。
-- Windows 桌面版 v0.1.0 已实现基础托盘/自启/阻止睡眠/安装包与卸载器；后续可扩展：代码签名、自动更新、首次配置图形向导、更多模型适配、导出加密等。修改核心源代码或任何商业使用均须事先取得版权人 JJJJJJJJaz 的明确批准。
+- Windows 桌面版 v0.1.0 已实现基础托盘/自启/阻止睡眠/本地模型自动启动/安装包与卸载器；后续可扩展：代码签名、自动更新、首次配置图形向导、模型启动配置的图形化编辑、更多模型适配、导出加密等。修改核心源代码或任何商业使用均须事先取得版权人 JJJJJJJJaz 的明确批准。
 
 ## 许可证
 

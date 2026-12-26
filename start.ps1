@@ -125,6 +125,19 @@ function Show-Summary {
   Write-Host ''
 }
 
+# 启动芙芙前先检查/唤醒 data\model-services.json 中显式配置的本地模型。
+# 模型已健康则直接复用；失败只警告，不阻断控制台用于排查配置。桌面版在退出时会回收自己拉起的模型。
+$modelDataDir = if ($env:JINSHAN_DATA_DIR) { $env:JINSHAN_DATA_DIR } else { Join-Path $root 'data' }
+$modelLauncherCli = Join-Path $root 'scripts\model-launch-cli.mjs'
+$modelConfigFile = Join-Path $modelDataDir 'model-services.json'
+if (-not $SmokeTest -and -not $env:FUFU_SKIP_MODEL_AUTOSTART -and (Test-Path -LiteralPath $modelLauncherCli) -and (Test-Path -LiteralPath $modelConfigFile)) {
+  Write-Host '  正在检查本地模型…' -ForegroundColor Cyan
+  & $nodeCmd.Source $modelLauncherCli ensure --data-dir $modelDataDir
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host '  本地模型未能就绪；芙芙网关仍会继续启动，请查看上面的原因或 data\logs\model-*.out.log。' -ForegroundColor Yellow
+  }
+}
+
 $existing = Test-Gateway -p $Port
 if ($existing -and $existing.app -eq 'fufu-local-ai') {
   Write-Host "检测到芙芙已在 127.0.0.1:$Port 运行。" -ForegroundColor Cyan

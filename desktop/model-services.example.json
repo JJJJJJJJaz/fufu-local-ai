@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "services": [
+    {
+      "id": "local-model",
+      "name": "Qwen4 · 本机",
+      "enabled": false,
+      "command": "D:\\path\\to\\your-model\\runtime\\python.exe",
+      "args": [
+        "-B",
+        "-X",
+        "utf8",
+        "-u",
+        "server\\serve\\server.py",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "18451"
+      ],
+      "cwd": "D:\\path\\to\\your-model",
+      "env": {
+        "PYTHONUTF8": "1"
+      },
+      "healthUrl": "http://127.0.0.1:18451/health",
+      "healthJson": {
+        "status": "ok",
+        "model": "your-model-id",
+        "loaded": true
+      },
+      "timeoutMs": 300000,
+      "startupPollMs": 700,
+      "healthTimeoutMs": 1200,
+      "stopWithApp": true
+    }
+  ]
+}
