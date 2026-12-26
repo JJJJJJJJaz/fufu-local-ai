@@ -70,7 +70,7 @@ test('网关公开手机更新接口：无需登录返回清单，下载字节/�
   try {
     let r = await fetch(base + '/api/mobile/update');
     assert.equal(r.status, 200);
-    assert.deepEqual(await r.json(), { ok: true, serverVersion: '0.1.0', update: null });
+    assert.deepEqual(await r.json(), { ok: true, serverVersion: '0.1.1', update: null });
     assert.equal((await fetch(base + '/api/mobile/apk')).status, 404);
     const v2 = fixture(path.join(dir, 'v2'), 2, '0.1.1', 0x5a);
     const published = publishMobileUpdate(dataDir, v2);
@@ -78,7 +78,7 @@ test('网关公开手机更新接口：无需登录返回清单，下载字节/�
     assert.equal(manifestRes.status, 200);
     assert.equal(manifestRes.headers.get('cache-control'), 'no-store');
     const manifest = await manifestRes.json();
-    assert.equal(manifest.ok, true); assert.equal(manifest.serverVersion, '0.1.0');
+    assert.equal(manifest.ok, true); assert.equal(manifest.serverVersion, '0.1.1');
     assert.equal(manifest.update.package, 'ai.fufu.mobile'); assert.equal(manifest.update.versionCode, 2); assert.equal(manifest.update.versionName, '0.1.1');
     assert.equal(manifest.update.artifact, 'Fufu-Mobile-0.1.1.apk'); assert.equal(manifest.update.apkUrl, '/api/mobile/apk');
     assert.equal(manifest.update.apkSha256, published.apkSha256); assert.equal(manifest.update.desktopVersion, '0.1.0');

@@ -16,7 +16,7 @@ import {
 import { protectSecret, unprotectSecret, isProtectedSecret } from './src/dpapi.mjs';
 import { readMobileUpdate, syncBundledMobileUpdate, mobileUpdatePaths } from './src/mobile-update.mjs';
 import {
-  normalizeUsername, validatePassword, hashPassword, verifyPassword,
+  normalizeUsername, validatePassword, hashPassword, verifyPassword, DEFAULT_ADMIN_INITIAL_PASSWORD,
   generateInviteCode, normalizeInviteCode, formatInviteCode, publicAccount
 } from './src/account.mjs';
 
@@ -832,6 +832,34 @@ export function createGateway(options = {}) {
 
   // ============================ Admin API (loopback Host + admin token) ============================
 
+  function adminOnboardingState() {
+    let defaultAdminPending = false;
+    try {
+      const admin = store.getDefaultAdmin();
+      if (admin && admin.role === 'admin' && !admin.disabled_at) defaultAdminPending = verifyPassword(DEFAULT_ADMIN_INITIAL_PASSWORD, admin.password_hash);
+    } catch { /* 仅作首次配置提示，不影响控制台读取 */ }
+    return { version: 1, completed: !!config.onboardingCompletedAt, completedAt: config.onboardingCompletedAt, defaultAdminPending };
+  }
+
+  // 仅探测固定回环候选端口，不接受任何 URL 参数；用于首次向导展示“已经在本机运行”的兼容服务及模型 ID。
+  async function discoverLocalModels() {
+    const candidates = [
+      { id: 'ollama', name: 'Ollama', baseUrl: 'http://127.0.0.1:11434/v1', modelKind: 'local' },
+      { id: 'lmstudio', name: 'LM Studio', baseUrl: 'http://127.0.0.1:1234/v1', modelKind: 'local' },
+      { id: 'llamacpp', name: 'llama.cpp', baseUrl: 'http://127.0.0.1:8080/v1', modelKind: 'local' },
+      { id: 'polystrata', name: 'PolyStrata / 本地 OpenAI 兼容服务', baseUrl: 'http://127.0.0.1:18451/v1', modelKind: 'local' }
+    ];
+    return Promise.all(candidates.map(async (c) => {
+      try {
+        const r = await fetch(`${c.baseUrl}/models`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(900) });
+        if (!r.ok) return { ...c, reachable: false, models: [] };
+        const data = await r.json();
+        const models = [...new Set((Array.isArray(data?.data) ? data.data : []).map((x) => typeof x?.id === 'string' ? x.id.trim() : '').filter((x) => x && x.length <= 200))].slice(0, 24);
+        return { ...c, reachable: models.length > 0, models };
+      } catch { return { ...c, reachable: false, models: [] }; }
+    }));
+  }
+
   async function handleAdmin(req, res, url) {
     if (!isLocalAdminHost(req)) throw new HttpError(403, 'admin_local_only', '电脑端控制台只能在这台电脑上打开（127.0.0.1）。');
     if (!hasValidAdminToken(req)) {
@@ -853,9 +881,20 @@ export function createGateway(options = {}) {
         },
         lastActivityAt: ov.lastActivityAt,
         models: config.toAdminList(),
+        onboarding: adminOnboardingState(),
         tailscale: ts,
         envKeyAvailable: !!env.QWEN_API_KEY
       });
+    }
+
+    if (pathname === '/api/admin/onboarding/complete' && method === 'POST') {
+      const body = await readJson(req, 2048);
+      const completedAt = config.completeOnboarding();
+      store.addEvent({ type: 'onboarding.completed', message: body.skipped === true ? '电脑端暂存了首次配置向导，稍后可在控制台重新打开' : '电脑端完成了首次配置向导', data: { skipped: body.skipped === true } });
+      return sendJson(res, 200, { ok: true, onboarding: adminOnboardingState() });
+    }
+    if (pathname === '/api/admin/onboarding/discover-local-models' && method === 'GET') {
+      return sendJson(res, 200, { candidates: await discoverLocalModels() });
     }
 
     if (pathname === '/api/admin/models' && method === 'GET') {

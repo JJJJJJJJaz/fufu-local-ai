@@ -3,7 +3,7 @@
  * 芙芙启动器 Windows 构建脚本（无 electron-builder 依赖）
  * 1) 使用 electron dist 或本机 Electron 缓存 zip 生成便携目录 Fufu-win32-x64
  * 2) 用 Windows 内置 csc.exe 编译安装向导与卸载器
- * 3) 生成单文件安装包 Fufu-Setup-0.1.0.exe（安装器桩 + 内嵌压缩负载）
+ * 3) 生成单文件安装包 Fufu-Setup-<version>.exe（安装器桩 + 内嵌压缩负载）
  *
  * 用法：node desktop/scripts/build-windows.mjs [--out=<目录>] [--electron-zip=<zip>]
  * 默认输出：desktop/dist/win32-x64（已 gitignore；发布产物请输出到个人实例目录）
@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP = path.resolve(HERE, '..');
 const REPO = path.resolve(DESKTOP, '..');
-const VERSION = '0.1.0';
+const VERSION = '0.1.1';
 const args = Object.fromEntries(process.argv.slice(2).map((a) => { const i = a.indexOf('='); return i < 0 ? [a.replace(/^--/, ''), '1'] : [a.slice(2, i), a.slice(i + 1)]; }));
 const OUT = path.resolve(args.out || path.join(DESKTOP, 'dist', 'win32-x64'));
 const STAGE = path.join(OUT, `Fufu-${VERSION}-win32-x64`);

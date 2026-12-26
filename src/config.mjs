@@ -5,7 +5,7 @@ import { protectSecret, unprotectSecret } from './dpapi.mjs';
 
 export const APP_NAME = '芙芙';
 export const APP_ID = 'fufu-local-ai';
-export const VERSION = '0.1.0';
+export const VERSION = '0.1.1';
 export const DEFAULT_LOCAL_MODEL = 'local-model';
 export const DEFAULT_LOCAL_BASE = 'http://127.0.0.1:8080/v1';
 
@@ -18,6 +18,7 @@ export function defaultConfig() {
     version: 1,
     serverName: '芙芙主机',
     publicUrl: '',
+    onboarding: { version: 1, completedAt: null },
     models: [
       {
         id: 'local_default',
@@ -86,8 +87,10 @@ export class ConfigStore {
     }
     try {
       const parsed = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      const merged = { ...defaultConfig(), ...parsed };
-      let migrated = false;
+      const fresh = defaultConfig();
+      const hadOnboarding = !!(parsed.onboarding && typeof parsed.onboarding === 'object');
+      const merged = { ...fresh, ...parsed, onboarding: hadOnboarding ? { ...fresh.onboarding, ...parsed.onboarding } : { version: 1, completedAt: Date.now() } };
+      let migrated = !hadOnboarding;
       if (Array.isArray(parsed.models)) {
         merged.models = parsed.models.map((raw) => {
           const m = {
@@ -145,6 +148,17 @@ export class ConfigStore {
 
   get publicUrl() {
     return this.config.publicUrl || '';
+  }
+
+  get onboardingCompletedAt() {
+    return this.config.onboarding?.completedAt || null;
+  }
+
+  completeOnboarding(now = Date.now()) {
+    if (!this.config.onboarding || typeof this.config.onboarding !== 'object') this.config.onboarding = { version: 1 };
+    if (!this.config.onboarding.completedAt) this.config.onboarding.completedAt = now;
+    this.save();
+    return this.onboardingCompletedAt;
   }
 
   updateSettings(input) {

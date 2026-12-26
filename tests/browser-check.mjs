@@ -332,8 +332,8 @@ async function run() {
   await evaluate(`document.getElementById('aboutBtn').click()`);
   await ph.waitFor(`!document.getElementById('aboutSheet').hidden && document.getElementById('drawer').getAttribute('aria-hidden') === 'true'`, { label: 'phone about sheet opens from sidebar' });
   const aboutPhone = await evaluate(`({ text: document.getElementById('aboutSheet').textContent, ver: document.getElementById('aboutVersion').textContent, detail: document.getElementById('aboutVersionDetail').textContent })`);
-  assert.equal(aboutPhone.ver, 'v0.1.0');
-  assert.equal(aboutPhone.detail, '0.1.0');
+  assert.equal(aboutPhone.ver, 'v0.1.1');
+  assert.equal(aboutPhone.detail, '0.1.1');
   for (const kw of ['上下文自动压缩', '你的对话在哪里', 'qrcode-generator', '你的问题，由你自己的电脑回答']) assert.ok(aboutPhone.text.includes(kw), `手机关于页缺少：${kw}`);
   await sleep(350);
   await ph.screenshot(path.join(SHOTS, '19-phone-about.png'));
@@ -361,6 +361,41 @@ async function run() {
   await ad.waitFor(`!!document.querySelector('[data-lock-error]') && !document.querySelector('[data-lock-error]').hidden && document.querySelector('[data-lock-error]').textContent.includes('需要电脑端管理密钥')`, { timeout: 8000, label: 'wrong admin token stays locked' });
   // 使用电脑端生成的管理密钥解锁
   await ae(`(() => { const el = document.getElementById('adminTokenInput'); el.value = ${JSON.stringify(gw.adminToken)}; document.getElementById('unlockForm').requestSubmit(); })()`);
+  await ad.waitFor(`!!document.querySelector('#onboardingRoot .ob-panel')`, { timeout: 15000, label: 'first-run onboarding opens automatically after admin unlock' });
+  const obWelcome = await ae(`({ text: document.querySelector('#onboardingRoot').textContent, steps: document.querySelectorAll('#onboardingRoot .ob-steps li').length })`);
+  assert.equal(obWelcome.steps, 5);
+  for (const kw of ['首次配置向导', '管理员安全', '连接模型', '手机访问', '私有配置', 'Windows DPAPI']) assert.ok(obWelcome.text.includes(kw) || (kw === '私有配置' && obWelcome.text.includes('只保存在这台电脑')), `向导欢迎页缺少：${kw}`);
+  await ad.screenshot(path.join(SHOTS, '24-onboarding-welcome.png'));
+  step('全新管理员解锁电脑控制台后自动弹出首次配置向导，先声明本地/私钥边界与三步流程');
+  await ae(`document.querySelector('#onboardingRoot [data-ob="next"]').click()`);
+  await ad.waitFor(`!!document.getElementById('obSecurityForm') && !!document.getElementById('ob-new-password')`, { label: 'wizard security step shown' });
+  const obSecurity = await ae(`({ text: document.querySelector('#onboardingRoot').textContent, pwd: document.getElementById('ob-new-password').type, autocomplete: document.getElementById('ob-new-password').autocomplete })`);
+  assert.equal(obSecurity.pwd, 'password'); assert.equal(obSecurity.autocomplete, 'new-password');
+  for (const kw of ['公开的默认密码', '新的管理员密码', '至少 10 个字符', '暂不修改']) assert.ok(obSecurity.text.includes(kw));
+  await ad.screenshot(path.join(SHOTS, '25-onboarding-security.png'));
+  step('向导先识别默认管理员仍使用公开初始密码，提供强密码输入与暂不修改选项');
+  // 测试环境其他用例仍需默认密码登录，所以这里选择稍后修改；真实首次部署可立即提交新密码。
+  await ae(`document.querySelector('#onboardingRoot [data-ob="next"]').click()`);
+  await ad.waitFor(`document.querySelector('#onboardingRoot')?.textContent.includes('模型已经配置') && !!document.querySelector('#onboardingRoot [data-ob="next"]')`, { timeout: 10000, label: 'wizard detects existing configured model' });
+  const obModel = await ae(`document.querySelector('#onboardingRoot').textContent`);
+  assert.ok(obModel.includes('模型已经配置') && obModel.includes('默认模型') && obModel.includes('添加/修改配置'));
+  await ad.screenshot(path.join(SHOTS, '26-onboarding-model-configured.png'));
+  step('向导模型步骤安全跳过已配置实例的覆盖，同时保留手动添加/修改入口');
+  await ae(`document.querySelector('#onboardingRoot [data-ob="next"]').click()`);
+  await ad.waitFor(`!!document.querySelector('#onboardingRoot .ob-phone-layout') && document.querySelector('#onboardingRoot').textContent.includes('让手机安全地找到这台电脑')`, { label: 'wizard phone step shown' });
+  const obPhone = await ae(`document.querySelector('#onboardingRoot').textContent`);
+  for (const kw of ['只监听本机回环地址', 'Tailscale Funnel', 'winget install --id Tailscale.Tailscale -e', '手机端不需要安装 Tailscale', '暂不开放手机访问']) assert.ok(obPhone.includes(kw), `向导手机步骤缺少：${kw}`);
+  await ad.screenshot(path.join(SHOTS, '27-onboarding-phone-guide.png'));
+  step('向导手机步骤准确说明只监听回环地址，提供 Tailscale 官方安装命令/重新检测与跳过选项');
+  await ae(`document.querySelector('#onboardingRoot .ob-actions [data-ob="next"]:last-child').click()`);
+  await ad.waitFor(`document.querySelector('#onboardingRoot')?.textContent.includes('这是你的配置清单')`, { label: 'wizard finish summary shown' });
+  const obFinish = await ae(`document.querySelector('#onboardingRoot').textContent`);
+  assert.ok(obFinish.includes('仍在使用公开的初始密码') && obFinish.includes('管理员安全') && obFinish.includes('模型连接') && obFinish.includes('手机访问'));
+  await ad.screenshot(path.join(SHOTS, '28-onboarding-finish.png'));
+  await ae(`document.querySelector('#onboardingRoot [data-ob="finish"]').click()`);
+  await ad.waitFor(`!document.getElementById('onboardingRoot') && !!document.querySelector('.onboarding-warning')`, { timeout: 10000, label: 'wizard completes and keeps weak-default-password warning visible' });
+  assert.equal(await ae(`document.querySelector('.onboarding-warning').textContent.includes('管理员仍在使用公开的初始密码')`), true);
+  step('向导总结保留未完成弱密码警告，完成后关闭并可在总览横幅或入口重新打开');
   await ad.waitFor(`!!document.querySelector('.hero-card') && !document.getElementById('viewRoot').textContent.includes('正在读取')`, { timeout: 15000, label: 'admin overview loads' });
   assert.equal(await ae(`sessionStorage.getItem('jinshan.admin.token') === ${JSON.stringify(gw.adminToken)}`), true);
   // 上面的锁定校验故意触发过无令牌 / 错误令牌的 401 网络日志；解锁后清空，后续不允许再有任何错误。
@@ -540,7 +575,7 @@ async function run() {
   assert.equal(await ae(`!!document.querySelector('.side-nav .nav-item[data-view="about"]')`), true);
   await ae(`document.querySelector('.nav-item[data-view="about"]').click()`);
   await ad.waitFor(`!!document.querySelector('.about-page') && document.getElementById('sectionTitle').textContent === '关于芙芙'`, { label: 'admin about page' });
-  assert.equal(await ae(`document.querySelector('.about-hero-main h2').textContent.replace(/\\s+/g, ' ').trim()`), '芙芙 v0.1.0');
+  assert.equal(await ae(`document.querySelector('.about-hero-main h2').textContent.replace(/\\s+/g, ' ').trim()`), '芙芙 v0.1.1');
   const aboutAdmin = await ae(`document.querySelector('.about-page').textContent`);
   for (const kw of ['隐私与信任边界', '上下文自动压缩', 'qrcode-generator', '自动回退为只保留最近原文', '它是什么']) assert.ok(aboutAdmin.includes(kw), `电脑关于页缺少：${kw}`);
   await sleep(350);

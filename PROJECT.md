@@ -8,7 +8,7 @@
 |---|---|
 | 产品名称 | **芙芙**（Fufu） |
 | 桌面入口 / 安装包名称 | **芙芙启动器** |
-| 版本 | `v0.1.0`（含 Windows 桌面启动器/安装包与 Android WebView APK 首版；Windows 未做商业代码签名，APK 用项目自有本地密钥签名） |
+| 版本 | `v0.1.1`（Windows 桌面/网关/前端与 Android 壳配套版本；v0.1.1 新增图形化首次配置向导；Windows 未做商业代码签名，APK 用项目自有本地密钥签名） |
 | 作者 / 版权人 | GitHub 账号 **JJJJJJJJaz** |
 | 官方仓库 | https://github.com/JJJJJJJJaz/fufu-local-ai |
 | 许可 | Fufu Public Source Non-Commercial License 1.0（自定义公开源代码非商业许可；见 [LICENSE](LICENSE)） |
@@ -133,6 +133,8 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 - `src/model-launcher.mjs` + `scripts/model-launch-cli.mjs`：仅本机使用的模型监督器/CLI。读取 `<dataDir>/model-services.json`，先 GET `healthUrl` 并按可选 `healthJson`/`healthContains` 判断目标模型确实已加载；未运行则直接 `spawn(command,args)`（`shell:false`），追加日志到 `data/logs/model-<id>.out.log`，轮询就绪；已运行的模型直接复用且不纳入自有进程；退出时只 `taskkill /T /F` 自己拉起且 `stopWithApp` 的进程树。`start.ps1` 在启动网关前调用 CLI（可通过 `FUFU_SKIP_MODEL_AUTOSTART=1` 跳过，`-SmokeTest` 默认跳过）。
 - `android/`：`app/src/main/AndroidManifest.xml`、`MainActivity.java`（原生设置/工具栏/WebView/错误重试/返回键/自动更新检查、下载、SHA-256 校验、安装授权与系统安装器）、`UpdateFileProvider.java`（不依赖 AndroidX 的私有只读 APK content provider，限制 cache/updates 并拒绝穿越）、`res/values|drawable|mipmap-*`（水蓝原生 UI 与自母图生成的启动图标/标识）、`scripts/build-android.mjs`（无 Gradle 构建、默认地址仅注入临时构建目录、签名与校验）。签名私钥与口令存于项目外本地私有目录，不进入仓库。
 - `src/mobile-update.mjs` + `scripts/publish-mobile-update.mjs`：电脑端 OTA 发布仓库。固定文件 `<dataDir>/mobile-updates/fufu-mobile.apk + latest.json`；校验 APK 真实字节数/SHA-256、禁止未签名/降级/同 versionCode 不同包、幂等原子替换。`syncBundledMobileUpdate` 在网关创建时检查桌面安装包 `resources/app/mobile/release.json`，随包版本更高则自动发布；桌面构建 `--mobile-apk/--mobile-info` 可内置配套 APK。
+- `public/admin/onboarding.js` + `admin.css` + `admin.js`：v0.1.1 控制台五步图形化首次配置向导（欢迎与隐私边界 → 管理员安全 → 模型 → 手机访问 → 清单）。只在版权首次声明确认且用本机管理密钥解锁后自动弹出；支持稍后配置与总览重新打开。改密调用已有本机账户 API 并即时撤销旧会话；模型步骤可替换全新实例占位模型或保留已配置实例，不清除未改动的密钥，保存后清除向导内密钥并自动测试；手机步骤只在 Funnel 已开启或已有固定公网地址时生成 HTTPS 二维码，不宣称仅监听回环的网关可直接通过局域网 IP 访问。
+- `src/config.mjs` `onboarding` 状态 + `server.mjs` `/api/admin/overview`、`POST /api/admin/onboarding/complete`、`GET /api/admin/onboarding/discover-local-models`：首次状态持久化并幂等；缺少该字段的旧 config 升级时自动视为已完成，避免打扰已有安装；`defaultAdminPending` 只在默认管理员仍能通过公开初始密码校验时为真。探测只请求固定回环地址 Ollama 11434、LM Studio 1234、llama.cpp 8080、PolyStrata/其他本地 OpenAI 兼容服务 18451 的 `/models`，不接受任意 URL、不产生模型 tokens，0.9 秒超时并隐藏内部错误。此能力是 v0.1.1 新增的辅助发现，仍不等于自动启动任意本地模型或图形化 `model-services.json` 编辑器。
 
 首次使用声明由 `public/notice.js` 固定：
 
@@ -162,26 +164,28 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 
 ## 11. 验证状态（通用开源版）
 
-- 后端、启动监督与 OTA 发布 39 项全通过：账户/邀请码/跨设备同步/导出/账户删除权限与级联清理 12 + 流式/错误/中止/模型/删除/导出基础 12 + 自动压缩 7 + DPAPI 3 + 模型自动启动监督 3 + 手机更新发布/下载接口 2。
-- 真实无头 Chrome 36 项全通过：手机和电脑首用声明、未登录门槛、管理员手机邀请码、邀请码注册、手机管理员删除普通账户与管理员的不可删锁、电脑端输入用户名确认后删除管理员与最后管理员锁定、流式/停止/刷新恢复、模型、账户编辑、删除设备/对话/日志、导出、压缩 UI、离线与无 JS/CSP 错误。
+- 后端、启动监督、OTA 与首次向导 41 项全通过：账户/邀请码/跨设备同步/导出/账户删除权限与级联清理 12 + 流式/错误/中止/模型/删除/导出基础 12 + 自动压缩 7 + DPAPI 3 + 模型自动启动监督 3 + 手机更新发布/下载接口 2 + 首次向导状态/API 2。
+- 真实无头 Chrome 主流程 41 项全通过：手机和电脑首用声明、未登录门槛、新实例解锁后自动显示五步向导、弱默认密码警示与跳过保留、既有模型不被覆盖、手机回环边界/Tailscale 指引、清单收尾、管理员手机邀请码、邀请码注册、手机管理员删除普通账户与管理员的不可删锁、电脑端输入用户名确认后删除管理员与最后管理员锁定、流式/停止/刷新恢复、模型、账户编辑、删除设备/对话/日志、导出、压缩 UI、离线与无 JS/CSP 错误。
+- 向导专项真实浏览器 4 项全通过（`tests/onboarding-browser.mjs`，全新临时实例 + 模拟兼容上游）：自动弹出与版权声明先后顺序；密码确认不一致在客户端拦截且已输入内容保留；真实改密后公开初始密码失效、新密码可登录、旧会话撤销；占位模型被更新为真实第三方配置并自动测试 `/models` 成功、模型密钥不以明文进入磁盘 config（DPAPI 密文保存）、新管理员密码仅由账户 scrypt 哈希保存、向导不残留 API Key；总结安全与模型通过、手机可选、完成状态持久化、弱密码警告消失并可重新打开向导。
 - 全部使用临时目录与 mock 上游，不读取真实 data。
-- 桌面版 v0.1.0：Electron 桌面壳和 C# 安装器已编译；验证了构建、静默安装、卸载、已安装程序启动、加载真实 DPAPI 个人数据、自带 Node 运行时启动本地网关以及退出后网关子进程清理。提示：Electron 运行时嵌入了网关源码但不直接使用其自带 Node 启动网关，而是由 `resources/node/node.exe` 独立进程运行 `server.mjs`，因为 Electron 34 的 Node 不含 `node:sqlite`。安装包未做代码签名、自动更新与图形化首次配置向导。
+- 桌面版 v0.1.0 历史验证：Electron 桌面壳和 C# 安装器已编译；确认构建、静默安装、卸载、已安装程序启动、真实 DPAPI 个人数据加载、自带 Node 运行时启动本地网关以及退出后网关子进程清理。v0.1.1 保留上述架构并新增图形化首次向导；v0.1.1 通用包需重新构建与审计（记录见下方公开发行审计）。
 - 模型自动启动监督器：`tests/model-launcher.test.mjs` 3 项通过，使用真实子进程与临时 HTTP 健康端点验证冷启动/复用/提前退出/超时清理；另在本机个人实例的私有数据目录配置真实 Qwen4 PolyStrata 服务（具体路径/启动参数不进入通用上游），实测已运行实例被识别复用、桌面冷启动自动拉起并等待健康、退出后模型进程树与端口完全回收。
 - Android 版 v0.1.1：原生 Java WebView 壳用 JDK25 + Android SDK Build-Tools 36.0.0 / Platform 36 编译为 `ai.fufu.mobile` v0.1.1（versionCode 2，minSdk 26，targetSdk 34），`aapt2` 资源/manifest 检查与 `apksigner verify`（v2+v3，RSA-3072，证书主体 `CN=JJJJJJJJaz`）通过；确认 APK 含新插画启动图标/标识、`REQUEST_INSTALL_PACKAGES`、`UpdateFileProvider`、`api/mobile/update` 和更新下载校验代码。个人构建默认指向既有 HTTPS Funnel，通用源码默认留空。电脑端 OTA 仓库已发布该个人签名包并验证清单/大小/SHA/下载字节。另用同一正式发布证书构建了**通用公开发行 APK**：`android-build-info.json` 明确 `defaultServerConfigured=false`，`aapt2 dump resources` 的 `default_server_url` 为 `""`，解压扫描所有条目无个人域名、模型目录、用户名或密钥路径；通用 APK SHA-256 为 `13ee3c1f72fbbee55d7ca10764a74e30277d2368cb5d2f828c697e33f82f3869`。**未在安卓真机或模拟器上安装运行**：本机无连接设备且虚拟化未启用，自动更新从提示到系统安装器确认再到登录态保留的完整流程、触控/WebView/厂商 ROM/蜂窝网络实测仍缺。
 - 自动更新边界：Android 不允许普通应用静默覆盖安装。App 每次启动/恢复使用（连接服务器后）以 30 秒节流检查电脑端 `/api/mobile/update`；仅当 `versionCode` 更大、包名一致且大小/SHA 格式正确才提示“立即更新/稍后/忽略此版本”。下载限制 100MB，严格校对长度与 SHA-256，通过只读私有 FileProvider 交给系统安装器；需用户在 Android 设置中允许安装未知应用并再次在系统界面确认。网络失败/校验失败/取消安装不影响旧版本。v0.1.0 壳不含更新器，需最后手动安装一次 v0.1.1；之后配套版本可通过此机制升级。必须保留同一签名密钥，否则 Android 拒绝升级。
-- 浏览器 E2E 36 项（含新图标母图注入后的复测）全部通过；验证了手机浅/深色与电脑控制台的新水蓝配色和品牌头像加载、无 CSP/脚本错误。
+- 浏览器主流程 E2E 已由 v0.1.0 的 36 项扩展为 v0.1.1 的 41 项，另有向导专项 4 项；验证手机浅/深色、电脑控制台水蓝配色、品牌头像、向导响应式布局与无 CSP/脚本错误。
 - 通用公开发行包审计：Windows 安装包在当前通用源码上重建，并内置上述**去个人化通用 APK**（不是维护者个人 APK）；扫描暂存应用全部文本文件无个人 Funnel、模型路径、QQ 邮箱或本机数据目录残留，应用资源中不存在真实数据库、密钥、管理员令牌或 `model-services.json`；内置 APK 与通用构建信息 SHA-256 一致，`mobile/release.json` 标明 `desktopVersion=0.1.0`、`versionName=0.1.1`、`versionCode=2`，可供其他自托管电脑自动发布给其配套通用手机端。Windows 安装包未做 Authenticode 代码签名。
+- v0.1.1 通用公开发行审计：Windows 安装包 `Fufu-Setup-0.1.1.exe` 为 **157,571,796 字节**，SHA-256 `84ef06cf4e02fc6372c8986e877484c20c93d08f609840a9e06488e0b007860d`，安装器文件/产品版本 `0.1.1.0`；暂存桌面 package、网关门禁版本、手机/电脑前端版本均为 `0.1.1`。再次全量重建并扫描暂存文本 37 个文件，无个人域名、路径、QQ 邮箱残留；无真实数据库、密钥、管理令牌或模型服务配置。内置通用 APK 仍为同一签名通用包（628,256 字节，SHA-256 `13ee3c1f72fbbee55d7ca10764a74e30277d2368cb5d2f828c697e33f82f3869`），`mobile/release.json` 的 `desktopVersion=0.1.1`；打包的 server/config/onboarding/admin/app/sw 文件哈希与提交源逐一一致。Windows 安装包仍未做 Authenticode 签名。
 - 未验证/未包含：Android 真机运行与兼容性、真实手机蜂窝网络实际体验、真实模型特定表现、iOS IPA、离线端侧推理、备份恢复导入、数据库整体加密、账户停用/恢复 UI（已实现的是永久删除）、并发配额。
 
 ## 12. 路线图与部署边界
 
-1. **GitHub 发布（已完成）**：公开仓库 `JJJJJJJJaz/fufu-local-ai` 已创建并推送全部八个提交，`main` 跟踪 `origin/main`；通用 Windows/Android 安装包发布在 GitHub Releases `v0.1.0`（Android 壳版本 `0.1.1` / versionCode 2），资产附 `SHA256SUMS.txt`。个人化安装包、签名私钥与真实数据不放进公共仓库或 Releases。
-2. **Windows 桌面软件与电脑端安装包（v0.1.0 首版已实现）**：Electron 34.5.8 托盘壳 + 随包 Node.js 26.13.0 网关 + C# WinForms 单文件安装向导/卸载器 + 本地模型自动启动监督器。已含托盘打开控制台、外部/自启网关识别、启动时自动检查/拉起配置的本地模型并等待健康、模型已运行复用、失败提示与托盘重试、退出仅回收自己拉起的模型、可选开机自启与阻止睡眠、重启由壳管理的网关、数据目录选择（环境变量/launcher.json/便携同级 data/默认用户数据目录）。后续：代码签名、自动更新与升级迁移、图形化首次配置引导及模型启动配置编辑器、更完整的可访问性/多语言。桌面壳不得绕过账户、许可、首用声明与非商业限制。
+1. **GitHub 发布（已完成并持续更新）**：公开仓库 `JJJJJJJJaz/fufu-local-ai` 已创建并推送；v0.1.0 通用 Windows/Android 安装包作为首个公开发行发布于 GitHub Releases `v0.1.0`，含 `SHA256SUMS.txt`。v0.1.1 在同一仓库发布桌面/网关/前端新版本及通用配套 APK，旧 v0.1.0 保留。个人化安装包、签名私钥与真实数据不放进公共仓库或 Releases。
+2. **Windows 桌面软件与控制台（v0.1.1 已实现图形化首次配置）**：Electron 34.5.8 托盘壳 + 随包 Node.js 26.13.0 网关 + C# WinForms 单文件安装器/卸载器 + 本地模型自动启动监督器。已含托盘打开控制台、外部/自启网关识别、启动时自动检查/拉起配置的本地模型并等待健康、模型已运行复用、失败提示与托盘重试、退出仅回收自己拉起的模型、可选开机自启与阻止睡眠、重启由壳管理的网关、数据目录选择（环境变量/launcher.json/便携同级 data/默认用户数据目录）。v0.1.1 新增控制台向导：强改默认管理员密码、固定端口发现本机常见模型服务（Ollama/LM Studio/llama.cpp/PolyStrata）与真实模型 ID、替换占位模型并测试连接/DPAPI 保存密钥、Tailscale 缺失/离线/可从已有能力一键开启的状态引导、已开启时的 HTTPS 地址+二维码与清单复查。**仍未实现**：图形化编辑 `model-services.json` 的自动启动托管命令、内置模型/权重下载安装、局域网直连模式、桌面静默自动更新、备份恢复向导、商业代码签名和多语言安装界面。后续：这些增强、可访问性细化与持续安全审计。桌面壳不得绕过账户、许可、首用声明与非商业限制。
 3. **Android APK（v0.1.1 已构建签名并内置应用更新，待真机验证）**：原生 Java WebView，首次配置服务器地址并持久化；支持预置默认地址的定制构建、同一主机导航、外部链接交系统、连接/TLS错误原生重试、后台保留登录态。电脑端可由发布脚本或随桌面安装包内置 APK 自动发布配套版本，App 启动/恢复时检查、下载校验并经系统安装器用户确认升级。后续：真机端到端验证更新与各 ROM 授权差异、必要时原生文件选择/通知、签名密钥长期备份、商店上架前政策与素材授权评估。
-4. 后续：更多模型适配、可选数据库/导出加密；备份恢复此前用户表示可忽略、未排期。
+4. 后续：更多模型适配、可选数据库/导出加密；备份恢复此前用户表示可忽略、未排期。首次向导的预设+固定端口发现已交付，但完整模型下载器/自动安装任意本地引擎不在本版。
 
 公开上游只包含通用源代码、占位默认值与测试数据；真实密钥、个人数据、真实配置和私有部署文件独立保存在使用者本地，不进入上游。修改核心源码、商业使用或衍生发布须取得版权人 `JJJJJJJJaz` 事先明确批准。
 
 ---
 
-最后更新：2026-12-26 · 芙芙 `v0.1.0` 通用公开发行（Windows 桌面安装包、Android 配套 APK 与 GitHub Releases；含本地模型自动启动、统一插画图标与账户永久删除） · Copyright © 2026 JJJJJJJJaz. All rights reserved.
+最后更新：2026-12-26 · 芙芙 `v0.1.1` 通用公开发行（Windows 桌面安装包、Android 配套 APK、GitHub Releases；新增五步图形化首次配置向导、常见本机模型服务探测、管理员安全提醒与连接二维码） · Copyright © 2026 JJJJJJJJaz. All rights reserved.

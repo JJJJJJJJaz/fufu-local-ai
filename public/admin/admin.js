@@ -1,5 +1,6 @@
 import { renderMarkdown, escapeHtml } from '/markdown.js';
 import { mountFirstRunNotice } from '/notice.js';
+import { createOnboarding } from '/admin/onboarding.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (v) => escapeHtml(v ?? '');
@@ -118,6 +119,14 @@ const els = {
   sectionKicker: $('sectionKicker'), sectionTitle: $('sectionTitle'), tailscalePill: $('tailscalePill'), tailscalePillText: $('tailscalePillText'),
   hostName: $('hostName'), hostPort: $('hostPort'), sideVersion: $('sideVersion'), refreshBtn: $('refreshBtn')
 };
+
+const onboarding = createOnboarding({
+  api, refreshData, toast, copyText,
+  getOverview: () => state.overview,
+  getModels: () => state.models,
+  getAccounts: () => state.accounts,
+  onFinished: () => renderView()
+});
 
 let toastTimer = null;
 function toast(text) {
@@ -361,6 +370,7 @@ function overviewHtml() {
   const enabledModels = state.models.filter((m) => m.enabled).length;
   const hasKeyModels = state.models.filter((m) => m.enabled && m.hasApiKey).length;
   return `<div class="page-fade">
+    ${ov.onboarding?.defaultAdminPending ? `<div class="onboarding-warning" role="status">${ICON.shield}<div><strong>管理员仍在使用公开的初始密码</strong><span>在把手机入口开放到公网之前，请先运行首次配置向导修改密码并检查模型。</span></div><button class="btn primary small" type="button" data-action="open-onboarding">打开配置向导</button></div>` : ''}
     <section class="hero-card">
       <div class="hero-copy">
         <p class="eyebrow">YOUR PRIVATE AI · RUNNING LOCALLY</p>
@@ -417,6 +427,7 @@ function overviewHtml() {
       <div class="guide-icon">${ICON.spark}</div>
       <div><h3 class="guide-title">第一次使用？按这三步把账户接进来</h3><p class="guide-text"><b>①</b> 在「模型」里配置你的本地或第三方模型地址并填好 API Key。&nbsp; <b>②</b> 在「设置与连接」开启 Tailscale Funnel，手机网页会得到一个免 VPN 的公网 HTTPS 地址。&nbsp; <b>③</b> 到「账户与设备」生成本机邀请码，发给对方在手机网页用用户名 + 密码 + 邀请码注册；或先用初始管理员账户登录并尽快修改账户与密码。</p></div>
     </section>` : ''}
+    <div class="onboarding-entry"><button class="btn ghost small" type="button" data-action="open-onboarding">${ICON.spark}重新打开配置向导</button><span>修改管理员密码 · 连接并测试模型 · 配置手机入口二维码</span></div>
   </div>`;
 }
 
@@ -1192,6 +1203,7 @@ async function handleViewClick(e) {
     if (action === 'funnel-toggle') return toggleFunnel(actionEl.dataset.enable === '1');
     if (action === 'export-all') return downloadExport();
     if (action === 'refresh-data') return refreshData().then(() => toast('数据已刷新'));
+    if (action === 'open-onboarding') { onboarding.open(); return; }
     return;
   }
   const nav = e.target.closest('[data-view]');
@@ -1334,6 +1346,7 @@ function bindEvents() {
       els.viewRoot.innerHTML = '<div class="loading-state"><span class="loading-ring"></span><p>正在验证管理密钥…</p></div>';
       state.loading = true;
       await refreshData();
+      onboarding.auto();
       return;
     }
     if (e.target.id === 'settingsForm') handleSettingsSubmit(e);
@@ -1357,9 +1370,18 @@ function bindEvents() {
 }
 
 async function init() {
-  mountFirstRunNotice();
+  const notice = mountFirstRunNotice();
   bindEvents();
   await refreshData();
+  if (notice) {
+    const waitNotice = setInterval(() => {
+      if (document.getElementById('firstRunNotice')) return;
+      clearInterval(waitNotice);
+      onboarding.auto();
+    }, 250);
+  } else {
+    onboarding.auto();
+  }
   setInterval(() => {
     if (document.hidden || state.modal || state.refreshing) return;
     refreshData({ silent: true });
