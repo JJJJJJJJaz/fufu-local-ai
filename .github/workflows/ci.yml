@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-and-onboarding:
+    name: Backend / onboarding / OTA API
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Show runtime
+        run: node --version
+      - name: Accounts, relay, memory
+        run: |
+          node tests/accounts.test.mjs
+          node tests/relay.test.mjs
+          node tests/memory.test.mjs
+      - name: Onboarding, mobile update, backup/restore, LAN
+        run: |
+          node tests/onboarding.test.mjs
+          node tests/mobile-update.test.mjs
+          node tests/backup.test.mjs
+          node tests/lan.test.mjs
+
+  windows-dpapi-and-model-supervisor:
+    name: Windows DPAPI / local model supervisor
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: DPAPI current-user encryption
+        run: node tests/dpapi.test.mjs
+      - name: Local model lifecycle
+        run: node tests/model-launcher.test.mjs
+
+  chrome-e2e:
+    name: Real Chrome E2E (mock upstream, temporary data)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify installed browser
+        shell: pwsh
+        run: |
+          $paths = @(
+            "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
+            "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
+            "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+            "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
+          )
+          $paths | Where-Object { Test-Path $_ } | ForEach-Object { Write-Host "Browser: $_" }
+      - name: Main browser regression suite
+        run: node tests/browser-check.mjs
+      - name: Fresh-instance onboarding with real password change and model test
+        run: node tests/onboarding-browser.mjs
+      - name: Upload synthetic screenshots on failure or success
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fufu-chrome-e2e-screenshots
+          path: tests/.tmp/screenshots/*.png
+          if-no-files-found: warn
+          retention-days: 7

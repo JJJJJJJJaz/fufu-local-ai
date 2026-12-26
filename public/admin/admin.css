@@ -648,6 +648,11 @@ svg { display: block; }
 .ob-url-box .icon-btn:hover, .ob-code .icon-btn:hover { color: var(--accent); background: var(--accent-soft); }
 .ob-url-box svg, .ob-code svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; }
 .ob-note { margin-top: 10px; color: var(--muted); font-size: 11.5px; line-height: 1.8; }
+.ob-lan-box { margin-top: 11px; padding: 11px 12px; border-radius: 13px; border: 1px solid rgba(239, 208, 139, .25); background: rgba(239, 208, 139, .055); }
+.ob-lan-box > strong { display: block; color: var(--gold); font-size: 11.5px; margin-bottom: 4px; }
+.ob-lan-box .ob-url-box { margin: 6px 0; }
+.ob-lan-box .ob-url-box code { color: var(--gold); }
+.ob-lan-box p { margin: 5px 0 0; color: var(--muted); font-size: 11px; line-height: 1.75; }
 .ob-instruction { margin: 12px 0; padding-left: 22px; color: var(--ink-soft); font-size: 12px; line-height: 2; }
 .ob-instruction li::marker { color: var(--accent); font-family: var(--font-mono); }
 .ob-qr { padding: 17px 14px; border-radius: 19px; border: 1px solid rgba(98, 212, 255, .22); background: linear-gradient(160deg, rgba(29, 72, 110, .46), rgba(12, 35, 61, .54)); text-align: center; }
@@ -704,6 +709,20 @@ svg { display: block; }
 @media (prefers-reduced-motion: reduce) {
   .ob-spinner { animation: none; }
 }
+
+/* 本地备份/恢复面板 */
+.backup-panel { margin-top: 14px; padding: 13px; border-radius: 14px; border: 1px solid var(--line); background: rgba(5, 18, 33, .42); }
+.backup-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 9px; }
+.backup-head strong { font-size: 12px; color: var(--ink); }
+.backup-head span { font-size: 10.5px; color: var(--moss); }
+.backup-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 9px; }
+.backup-row { display: flex; align-items: center; gap: 9px; padding: 8px 9px; border-radius: 10px; background: rgba(255, 255, 255, .025); border: 1px solid var(--line-soft); }
+.backup-row > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.backup-row strong { font-size: 10.5px; color: var(--ink-soft); overflow-wrap: anywhere; }
+.backup-row small { font-size: 10px; color: var(--faint); }
+.backup-kind { flex: none; padding: 3px 6px; border-radius: 6px; font-size: 9.5px; color: var(--accent); background: var(--accent-soft); }
+.backup-kind.pre-migration, .backup-kind.pre-restore { color: var(--gold); background: var(--gold-soft); }
+.backup-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-top: 9px; color: var(--muted); font-size: 10.5px; overflow-wrap: anywhere; }
 
 /* 运行期工具类（避免内联 style，兼容 CSP） */
 .mt-14 { margin-top: 14px; }

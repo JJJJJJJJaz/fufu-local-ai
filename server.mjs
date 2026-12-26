@@ -15,6 +15,7 @@ import {
 } from './src/memory.mjs';
 import { protectSecret, unprotectSecret, isProtectedSecret } from './src/dpapi.mjs';
 import { readMobileUpdate, syncBundledMobileUpdate, mobileUpdatePaths } from './src/mobile-update.mjs';
+import { createBackup, listBackups, resolveBackupFile, backupBeforeUpgradeIfNeeded, writeVersionMarker } from './src/backup.mjs';
 import {
   normalizeUsername, validatePassword, hashPassword, verifyPassword, DEFAULT_ADMIN_INITIAL_PASSWORD,
   generateInviteCode, normalizeInviteCode, formatInviteCode, publicAccount
@@ -95,8 +96,26 @@ function readMachineGuid() {
 }
 
 function isLocalAdminHost(req) {
+  const remote = String(req.socket?.remoteAddress || '');
+  // 管理控制台必须同时是真实的回环 TCP 对端与回环 Host，不能靠伪造 Host 从局域网绕过。
+  const remoteLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+  if (!remoteLoopback) return false;
   const host = String(req.headers.host || '').toLowerCase();
   return /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host);
+}
+
+function lanAccessInfo(server, env) {
+  const bound = String(server?.address()?.address || '');
+  const enabled = bound === '0.0.0.0' || bound === '::';
+  if (!enabled) return { enabled: false, urls: [] };
+  const port = server.address()?.port || Number(env.APP_PORT) || 8787;
+  const urls = [];
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const item of list || []) {
+      if (item.family === 'IPv4' && !item.internal && !item.address.startsWith('169.254.') && !item.address.startsWith('100.')) urls.push(`http://${item.address}:${port}/`);
+    }
+  }
+  return { enabled: true, urls: [...new Set(urls)] };
 }
 
 function baseHeaders(extra = {}) {
@@ -182,6 +201,8 @@ export function createGateway(options = {}) {
   const dataDir = path.resolve(options.dataDir || env.JINSHAN_DATA_DIR || path.join(ROOT, 'data'));
   const logger = options.logger || console;
   const staticDir = options.staticDir || PUBLIC_DIR;
+  // 数据安全优先：旧版本首次被新版本打开时，先做 SQLite 一致性升级前快照，失败则不继续迁移。
+  try { backupBeforeUpgradeIfNeeded(dataDir, VERSION, logger); } catch (err) { throw new Error(`升级前自动备份失败，已停止加载以保护原始数据：${err?.message || err}`); }
   const config = new ConfigStore(dataDir, env);
   // 新桌面安装包若自带更新的配套手机 APK，启动时自动发布到数据目录的更新仓库。
   try { syncBundledMobileUpdate(dataDir, path.join(ROOT, 'mobile'), logger); } catch (err) { logger.warn?.('[fufu] mobile update sync failed:', err?.message || err); }
@@ -210,6 +231,7 @@ export function createGateway(options = {}) {
     }
   }
   const store = new Store(dataDir);
+  writeVersionMarker(dataDir, VERSION);
   const startedAt = Date.now();
   const machineMaterial = String(options.machineId || env.JINSHAN_MACHINE_ID || readMachineGuid());
   const machineId = crypto.createHash('sha256').update(`jinshan-machine-v1|${machineMaterial}`).digest('hex').slice(0, 32);
@@ -882,6 +904,7 @@ export function createGateway(options = {}) {
         lastActivityAt: ov.lastActivityAt,
         models: config.toAdminList(),
         onboarding: adminOnboardingState(),
+        lan: lanAccessInfo(server, env),
         tailscale: ts,
         envKeyAvailable: !!env.QWEN_API_KEY
       });
@@ -1164,6 +1187,32 @@ export function createGateway(options = {}) {
       return res.end(body);
     }
 
+    if (pathname === '/api/admin/backups' && method === 'GET') {
+      return sendJson(res, 200, { backups: listBackups(dataDir), automaticBeforeUpgrade: true });
+    }
+    if (pathname === '/api/admin/backups' && method === 'POST') {
+      const body = await readJson(req, 2048);
+      let backup;
+      try { backup = createBackup(dataDir, { db: store.db, kind: 'manual', label: body.label, toVersion: VERSION }); }
+      catch (err) { throw new HttpError(500, 'backup_failed', err?.message || '创建备份失败'); }
+      store.addEvent({ type: 'backup.created', message: `电脑端创建了本地备份 ${backup.name}`, data: { size: backup.size, sha256: backup.sha256, kind: 'manual' } });
+      return sendJson(res, 200, { ok: true, backup: { name: backup.name, size: backup.size, sha256: backup.sha256, createdAt: backup.createdAt, manifest: backup.manifest } });
+    }
+    m = /^\/api\/admin\/backups\/([A-Za-z0-9._-]+)\/download$/.exec(pathname);
+    if (m && method === 'GET') {
+      let backupFile;
+      try { backupFile = resolveBackupFile(dataDir, decodeURIComponent(m[1])); } catch (err) { throw new HttpError(404, 'backup_not_found', err?.message || '备份不存在'); }
+      const st = fs.statSync(backupFile);
+      res.writeHead(200, baseHeaders({
+        'Content-Type': 'application/gzip', 'Content-Length': st.size, 'Cache-Control': 'no-store',
+        'Content-Disposition': `attachment; filename="${path.basename(backupFile)}"`
+      }));
+      const backupStream = fs.createReadStream(backupFile);
+      backupStream.on('error', (err) => { logger.error?.('[fufu] backup download stream error:', err?.message || err); res.destroy(err); });
+      backupStream.pipe(res);
+      return;
+    }
+
     throw new HttpError(404, 'not_found', '接口不存在。');
   }
 
@@ -1278,10 +1327,12 @@ export function createGateway(options = {}) {
         server.once('listening', onListening);
         server.listen(port, host);
       });
+      try { fs.writeFileSync(path.join(dataDir, 'gateway.lock'), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), port: server.address()?.port || port }, null, 2) + '\n', 'utf8'); } catch { /* 锁仅用于离线恢复提示，不阻断网关 */ }
       return server.address();
     },
     async close() {
       await new Promise((resolve) => server.close(() => resolve()));
+      try { if (JSON.parse(fs.readFileSync(path.join(dataDir, 'gateway.lock'), 'utf8')).pid === process.pid) fs.unlinkSync(path.join(dataDir, 'gateway.lock')); } catch { /* ignore */ }
       store.close();
     }
   };

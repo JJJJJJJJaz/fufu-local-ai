@@ -74,6 +74,10 @@ function activePublicUrl() {
   return ov?.server?.publicUrl || (ts.url && ts.online && ts.funnelActive ? ts.url : '');
 }
 
+function makeQrSvg(url) {
+  try { const q = qrcode(0, 'M'); q.addData(url); q.make(); return q.createSvgTag({ cellSize: 4, margin: 8, alt: '芙芙手机访问地址二维码', title: '扫码打开芙芙' }); } catch { return ''; }
+}
+
 async function finishWizard(skipped) {
   if (s.busy) return;
   s.busy = true; s.error = ''; render();
@@ -171,11 +175,11 @@ function modelHtml() {
 function phoneHtml() {
   const ov = hooks.getOverview();
   const ts = ov?.tailscale || {};
-  const url = activePublicUrl();
-  let qr = '';
-  if (url) {
-    try { const q = qrcode(0, 'M'); q.addData(url); q.make(); qr = q.createSvgTag({ cellSize: 4, margin: 8, alt: '芙芙手机访问地址二维码', title: '扫码打开芙芙' }); } catch { qr = ''; }
-  }
+  const publicUrl = activePublicUrl();
+  const lanUrls = Array.isArray(ov?.lan?.urls) ? ov.lan.urls.filter((u) => /^http:\/\/\d+\.\d+\.\d+\.\d+:\d+\/$/.test(u)) : [];
+  const url = publicUrl || lanUrls[0] || '';
+  const lanOnly = !publicUrl && !!url;
+  const qr = url ? makeQrSvg(url) : '';
   const status = ts.available
     ? (ts.online ? 'Tailscale 已安装并在线' : 'Tailscale 已安装，但当前未登录或离线')
     : '本机未检测到 Tailscale';
@@ -184,9 +188,10 @@ function phoneHtml() {
       <div class="ob-phone-main">
         <div class="ob-kv"><span>电脑端 Funnel 检测</span><strong class="${ts.online ? 'ok' : 'warn'}">${esc(status)}</strong></div>
         ${ov?.server?.publicUrl ? `<div class="ob-kv"><span>已手动固定手机地址</span><strong class="mono">${esc(ov.server.publicUrl)}</strong></div>` : ''}
-        ${url ? `<div class="ob-success">${ICON.check}<div><strong>手机访问入口已就绪</strong><p>在手机浏览器打开下面的地址即可进入芙芙登录页；登录后可在电脑生成一次性邀请码，注册新账户或由已有账户登录。</p></div></div>
+        ${url ? `<div class="ob-success">${ICON.check}<div><strong>${lanOnly ? '局域网入口已就绪（同一 Wi-Fi）' : '手机访问入口已就绪'}</strong><p>${lanOnly ? '在连接同一可信 Wi-Fi 的手机浏览器扫码或打开下方地址。局域网模式是明文 HTTP，仅适合家庭私有网络；Windows 防火墙首次可能询问是否允许专用网络访问。' : '在手机浏览器打开下面的地址即可进入芙芙登录页；登录后可在电脑生成一次性邀请码，注册新账户或由已有账户登录。'}</p></div></div>
           <div class="ob-url-box"><code>${esc(url)}</code><button class="icon-btn" type="button" data-ob="copy-url" title="复制手机地址">${ICON.copy}</button></div>
-          <div class="ob-note">电脑必须保持开机、在线且不休眠；关闭电脑或关闭 Funnel 后，手机入口立即失效。公开到公网后请务必使用强管理员密码，不要把邀请码发给不信任的人。</div>`
+          ${lanUrls.length ? `<div class="ob-lan-box"><strong>局域网地址（由 FUFU_LAN_ACCESS=1 或启动器 -Lan 显式开启）</strong>${lanUrls.map((u) => `<div class="ob-url-box"><code>${esc(u)}</code><button class="icon-btn" type="button" data-ob="copy-url" data-url="${esc(u)}" title="复制这个局域网地址">${ICON.copy}</button></div>`).join('')}<p>仅在可信私有 Wi-Fi 使用；不要在公共 Wi-Fi 开放。LAN 是明文 HTTP，不等同于 Funnel 的公网 HTTPS；有多张网卡时请选择手机可到达的那个地址。</p></div>` : ''}
+          <div class="ob-note">${lanOnly ? '此入口只在同一局域网可用，不会自动暴露到公网；电脑离线或换网络后地址可能变化。需要外出访问时再开启 Tailscale Funnel。' : '电脑必须保持开机、在线且不休眠；关闭电脑或关闭 Funnel 后，手机入口立即失效。公开到公网后请务必使用强管理员密码，不要把邀请码发给不信任的人。'}</div>`
         : ts.available && ts.online ? `<div class="ob-alert warn">${ICON.warn}<span>Tailscale 在线，但 Funnel 还没有开启。点击下方按钮会调用电脑上的 Tailscale 开启 HTTPS 公网转发；首次启用可能需要在浏览器同意 Tailscale Funnel。</span></div>
           ${s.funnelError ? `<div class="ob-alert danger">${ICON.warn}<span>${esc(s.funnelError)}</span></div>` : ''}
           <div class="ob-actions left"><button class="btn primary" type="button" data-ob="funnel-enable" ${s.busy ? 'disabled' : ''}>${s.busy ? '正在开启 Funnel，请稍候…' : '一键开启 Funnel 并生成二维码'}</button><button class="btn ghost" type="button" data-ob="retry-phone" ${s.busy ? 'disabled' : ''}>${ICON.refresh}重新检测</button></div>`
@@ -367,7 +372,7 @@ async function onClick(e) {
   if (action === 'retry-discover') return discover(true);
   if (action === 'funnel-enable') return enableFunnel();
   if (action === 'retry-phone') return refreshPhone();
-  if (action === 'copy-url') { await hooks.copyText(activePublicUrl()); hooks.toast('手机访问地址已复制'); return; }
+  if (action === 'copy-url') { await hooks.copyText(btn.dataset.url || activePublicUrl()); hooks.toast('手机访问地址已复制'); return; }
   if (action === 'copy-winget') { await hooks.copyText('winget install --id Tailscale.Tailscale -e'); hooks.toast('安装命令已复制'); return; }
 }
 

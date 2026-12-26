@@ -165,6 +165,7 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 ## 11. 验证状态（通用开源版）
 
 - 后端、启动监督、OTA 与首次向导 41 项全通过：账户/邀请码/跨设备同步/导出/账户删除权限与级联清理 12 + 流式/错误/中止/模型/删除/导出基础 12 + 自动压缩 7 + DPAPI 3 + 模型自动启动监督 3 + 手机更新发布/下载接口 2 + 首次向导状态/API 2。
+- 后续 `main` 加固（已提交、待新版本二进制发行）：新增 `src/backup.mjs`、`scripts/fufu-backup.mjs`、`scripts/fufu-restore.mjs`、控制台备份面板：SQLite `VACUUM INTO` 一致性快照、config/model-services 归档、逐文件 SHA-256、下载；离线恢复运行中/未确认/坏归档拒绝，pre-restore 自动快照与 UTF-8/Windows 替换回滚；`.fufu-version.json` 驱动 pre-migration 快照，失败阻止加载。新增 3 项备份恢复测试；新增显式 opt-in LAN：`FUFU_LAN_ACCESS=1` 或 `start.ps1 -Lan`，管理接口同时校验回环 remoteAddress+Host，总览返回 `lan.urls`，向导 LAN-only 时显示 HTTP 地址/二维码，1 项 LAN 测试。后端合计 **45 项通过**；主浏览器 E2E 仍 **41 项通过**。新增 `.github/workflows/ci.yml` 三组无密钥 job 与 `CONTRIBUTING.md`。许可证未单方面更改；推荐版权人评估 AGPL-3.0-or-later + 商业双许可，当前先采用明确 DCO/贡献授权规则。README 新增模拟测试截图 `docs/screenshots/`。
 - 真实无头 Chrome 主流程 41 项全通过：手机和电脑首用声明、未登录门槛、新实例解锁后自动显示五步向导、弱默认密码警示与跳过保留、既有模型不被覆盖、手机回环边界/Tailscale 指引、清单收尾、管理员手机邀请码、邀请码注册、手机管理员删除普通账户与管理员的不可删锁、电脑端输入用户名确认后删除管理员与最后管理员锁定、流式/停止/刷新恢复、模型、账户编辑、删除设备/对话/日志、导出、压缩 UI、离线与无 JS/CSP 错误。
 - 向导专项真实浏览器 4 项全通过（`tests/onboarding-browser.mjs`，全新临时实例 + 模拟兼容上游）：自动弹出与版权声明先后顺序；密码确认不一致在客户端拦截且已输入内容保留；真实改密后公开初始密码失效、新密码可登录、旧会话撤销；占位模型被更新为真实第三方配置并自动测试 `/models` 成功、模型密钥不以明文进入磁盘 config（DPAPI 密文保存）、新管理员密码仅由账户 scrypt 哈希保存、向导不残留 API Key；总结安全与模型通过、手机可选、完成状态持久化、弱密码警告消失并可重新打开向导。
 - 全部使用临时目录与 mock 上游，不读取真实 data。

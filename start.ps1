@@ -4,13 +4,15 @@
     .\start.ps1                    启动并打开电脑控制台独立窗口
     .\start.ps1 -NoBrowser         只启动服务
     .\start.ps1 -Port 8790         使用其他本地端口
+    .\start.ps1 -Lan              显式允许可信私有局域网 HTTP 访问（手机需手动填电脑 IP；仅可信 Wi-Fi）
   说明：服务只监听 127.0.0.1，由 Tailscale Serve 对私有网络发布；不会改动防火墙或安装任何软件。
 #>
 [CmdletBinding()]
 param(
   [int]$Port = 8787,
   [switch]$NoBrowser,
-  [switch]$SmokeTest
+  [switch]$SmokeTest,
+  [switch]$Lan
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,7 +31,14 @@ if (-not $nodeCmd) {
   exit 1
 }
 
-$env:APP_HOST = '127.0.0.1'
+if ($Lan) {
+  $env:APP_HOST = '0.0.0.0'
+  $env:FUFU_LAN_ACCESS = '1'
+  Write-Host '已开启可选 LAN 监听：仅用于可信私有局域网，HTTP 不加密；手机访问地址见控制台/向导。' -ForegroundColor Yellow
+} else {
+  $env:APP_HOST = '127.0.0.1'
+  $env:FUFU_LAN_ACCESS = ''
+}
 $env:APP_PORT = "$Port"
 
 function Test-Gateway {

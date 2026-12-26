@@ -8,6 +8,16 @@
 
 > 这个目录是公开源代码的通用发行版，不包含任何真实用户数据、API Key、私钥、域名或维护者的本机配置。运行时数据全部生成在本地 `data/`（默认被 `.gitignore` 忽略）。版权归 GitHub 账号 **JJJJJJJJaz** 所有；公开源代码附带非商业与修改审批限制，详见 [LICENSE](LICENSE)。
 
+## 界面预览（自动测试的模拟数据）
+
+以下截图全部来自 `tests/browser-check.mjs` / `tests/onboarding-browser.mjs` 的无头 Chrome 临时实例，使用模拟上游和演示账户，不含真实聊天或凭据。
+
+| 首次使用声明 | 新实例首次配置向导 |
+|---|---|
+| ![首次声明](docs/screenshots/phone-first-run-notice.png) | ![首次向导](docs/screenshots/onboarding-welcome.png) |
+| **真实测试连接后的模型步骤** | **手机聊天（模拟回答）** |
+| ![模型配置测试](docs/screenshots/onboarding-model-verified.png) | ![手机聊天](docs/screenshots/phone-chat.png) |
+
 ## 下载安装（通用发行版）
 
 官方二进制安装包发布在 [GitHub Releases · v0.1.1](https://github.com/JJJJJJJJaz/fufu-local-ai/releases/tag/v0.1.1)。它们是**去个人化的通用版**：不包含维护者的真实数据、模型密钥、DPAPI 密文、电脑用户名或个人 Funnel 地址。
@@ -183,6 +193,8 @@ Android Chrome 菜单「添加到主屏幕 / 安装应用」；iPhone Safari 分
 - 数据目录选择顺序：`FUFU_DATA_DIR` / `JINSHAN_DATA_DIR` 环境变量 → `%APPDATA%\FufuLauncher\launcher.json` 的 `dataDir` → 可执行文件同级 `data/`（便携部署）→ 默认 `%APPDATA%\FufuLauncher\data`。
 - 安装包与程序当前未进行商业代码签名，Windows SmartScreen 可能显示“未知发布者”；请只使用版权人 `JJJJJJJJaz` 发布的文件。第三方 Electron/Chromium/Node 运行时保留各自许可文件。
 - **图形化首次配置向导（v0.1.1）**：全新实例确认版权声明并解锁控制台后自动打开五步水蓝向导。① 修改公开默认管理员密码（至少 10 字符、需二次确认，不能沿用 `admin123456`；旧会话撤销）；② 检查固定回环端口上的 Ollama / LM Studio / llama.cpp / PolyStrata 等 OpenAI 兼容服务并列出真实模型 ID，也可选择第三方 API；保存后自动调用 `/models` 测试，成功后替换占位模型，API Key 输入后从向导清除、由 DPAPI 加密且不回显；③ 引导安装/登录 Tailscale Funnel，可一键开启并展示 HTTPS 地址与二维码；④ 汇总安全/模型/手机访问状态，警告不会因跳过而消失。已有配置的升级实例自动视为已完成，不会强制覆盖；之后可从总览横幅/“重新打开配置向导”再次打开。模型自动启动的图形化编辑器仍属后续。
+- **本地备份/恢复与升级前快照**：控制台“设置与连接 → 本机数据与备份”可立即创建/下载一致快照（tar.gz：SQLite `VACUUM INTO`、`config.json` DPAPI 密文、可选 `model-services.json`；含清单和各文件 SHA-256）。离线恢复先退出芙芙，再运行 `node scripts/fufu-restore.mjs --data-dir=<数据目录> --backup=<备份> --yes`；归档校验失败/网关仍在运行时拒绝，恢复前自动保存 `pre-restore-*.tar.gz`，验证后替换 DB/config 并清除旧 WAL/SHM。新版本首次打开旧数据（版本标记不同）会先自动创建 `pre-migration-*.tar.gz`，失败则停止加载以保护原数据。备份**不加密、不上传**，请本地保护；跨电脑聊天/登录密码随 SQLite 保留，但模型 API Key 的 DPAPI 密文需在新电脑重新填写。也可用 `node scripts/fufu-backup.mjs --list` 离线查看。
+- **可选局域网模式（默认关闭）**：默认仍只监听 `127.0.0.1`。只有维护者显式设置环境变量 `FUFU_LAN_ACCESS=1`（桌面版）或运行 `start.ps1 -Lan`，网关才绑定 LAN 接口；管理 API 同时校验真实回环 TCP 对端和回环 Host，防止伪造 Host 绕过。向导/控制台收到 `lan` 地址后，当 Funnel 未开启时展示同 Wi-Fi 的 HTTP 地址与二维码；有公网地址时优先 HTTPS Funnel，仍列出 LAN 地址。**LAN 是明文 HTTP，只适合可信私有 Wi-Fi，不要用于公共网络；Windows 防火墙首次可能需允许专用网络访问。** 可用 `tests/lan.test.mjs` 验证 opt-in 与地址边界。
 
 从源码重新构建（Windows 10/11、Node.js ≥22.5、.NET Framework 4.x）：
 
@@ -331,6 +343,8 @@ node tests\dpapi.test.mjs
 node tests\model-launcher.test.mjs
 node tests\mobile-update.test.mjs
 node tests\onboarding.test.mjs
+node tests\backup.test.mjs
+node tests\lan.test.mjs
 
 # 真实无头 Chrome 端到端 41 项（模拟上游，含首次引导跳过/既有模型保护/弱密码警告）
 node tests\browser-check.mjs
@@ -348,6 +362,7 @@ node tests\demo-server.mjs
 - 模型启动监督测试覆盖：无配置不启动/禁用忽略/非法配置明确报错；真实子进程冷启动等待健康端点；已运行复用；退出仅关闭自己拉起的进程；进程提前退出、可执行文件缺失、等待超时均返回原因并清理子进程。
 - 手机更新发布/接口测试覆盖：真实大小与 SHA-256 校验；未签名/坏哈希/大小不符拒绝；降级与同版本不同包拒绝；幂等重发；更新替换；桌面随包自动发布只升不降；清单损坏/未发布时安全降级为暂无更新；下载字节/长度/类型/ETag/SHA 响应头正确。
 - 首次向导测试覆盖：全新状态未完成、旧配置自动迁移视为已完成、完成状态跨重启持久化且幂等；默认管理员初始密码待办识别、真实改密后待办消失；四个固定回环模型服务探测不接收任意 URL；真实 Chrome 中确认声明后自动弹出、确认不一致被拦截且输入保留、旧密码失效/新密码可登录、占位模型替换、模型连接成功、API Key 不回显且磁盘无明文、总结清单与重开行为；向导按钮/表单/手机引导无 CSP/脚本错误。
+- 备份恢复测试覆盖：在线一致性归档/下载/哈希/manifest、无管理令牌明文；损坏归档、未确认、运行中恢复均拒绝且不改数据；离线恢复成功并验证 pre-restore 可回滚旧损数据；升级前自动快照只在不同版本触发、同版本重启幂等、失败阻止迁移。CI：`.github/workflows/ci.yml` 在 push/PR/manual 时运行后端/向导/备份/OTA、Windows DPAPI/模型监督、真实 Chrome 两个 E2E 三组 job，只读权限且不需要任何密钥。
 - DPAPI 相关测试仅能在 Windows 当前用户下运行；加解密只能在本机同一用户生效。
 - Android APK v0.1.1 已完成编译、资源/签名/哈希与自动更新代码嵌入静态验证；电脑端发布/下载接口已验证。尚未做真机安装、应用内更新到系统安装器的完整流程、Android System WebView 版本兼容、触控/键盘/深色模式或 Funnel 蜂窝网络实测。
 - 真实模型质量、速度与长上下文表现取决于你接入的服务和硬件，本项目不附带也不承诺特定模型/供应商结果。

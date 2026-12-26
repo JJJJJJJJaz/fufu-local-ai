@@ -97,6 +97,7 @@ const state = {
   models: [],
   accounts: [],
   invitations: [],
+  backups: [],
   devices: [],
   conversations: [],
   convDetail: null,
@@ -243,14 +244,15 @@ async function refreshData({ silent = false, withDetail = false } = {}) {
   const epoch = state.dataEpoch;
   try {
     const q = state.view === 'conversations' ? state.convQuery : '';
-    const [overview, modelsRes, devicesRes, convRes, eventsRes, accountsRes, invitationsRes] = await Promise.all([
+    const [overview, modelsRes, devicesRes, convRes, eventsRes, accountsRes, invitationsRes, backupsRes] = await Promise.all([
       api('/api/admin/overview'),
       api('/api/admin/models'),
       api('/api/admin/devices'),
       api('/api/admin/conversations' + (q ? `?q=${encodeURIComponent(q)}` : '')),
       api('/api/admin/events?limit=300'),
       api('/api/admin/accounts'),
-      api('/api/admin/invitations')
+      api('/api/admin/invitations'),
+      api('/api/admin/backups')
     ]);
     // 数据清理等破坏性操作会递增 epoch；已经过期的在途响应不得把旧数据写回来。
     if (epoch !== state.dataEpoch) return;
@@ -261,6 +263,7 @@ async function refreshData({ silent = false, withDetail = false } = {}) {
     state.devices = devicesRes.devices || [];
     state.conversations = convRes.conversations || [];
     state.events = eventsRes.events || [];
+    state.backups = backupsRes.backups || [];
     state.loading = false;
     updateChrome();
     if (state.view === 'conversations') {
@@ -842,7 +845,13 @@ function settingsHtml() {
             <div class="kv"><span>手机访问令牌</span><strong>只保存 SHA‑256 哈希</strong></div>
             <div class="kv"><span>控制台管理密钥</span><strong>data/admin-token.txt · DPAPI 加密存储</strong></div>
           </div>
-          <div class="danger-zone"><button class="btn soft" type="button" data-action="export-all">${ICON.download}导出全部记录（JSON）</button><button class="btn ghost" type="button" data-action="refresh-data">${ICON.refresh}刷新状态</button></div>
+          <div class="danger-zone"><button class="btn primary" type="button" data-action="create-backup">${ICON.download}立即创建本地备份</button><button class="btn soft" type="button" data-action="export-all">${ICON.download}仅导出 JSON</button><button class="btn ghost" type="button" data-action="refresh-data">${ICON.refresh}刷新状态</button></div>
+          <div class="backup-panel">
+            <div class="backup-head"><strong>本地备份 · 可恢复完整聊天</strong><span>新建版本首次启动前自动快照</span></div>
+            ${state.backups.length ? `<div class="backup-list">${state.backups.slice(0, 8).map((b) => `<div class="backup-row"><span class="backup-kind ${esc(b.kind)}">${b.kind === 'pre-migration' ? '升级前自动' : b.kind === 'pre-restore' ? '恢复前自动' : '手动'}</span><div><strong class="mono">${esc(b.name)}</strong><small>${fmtDateTime(b.modifiedAt)} · ${(b.size / 1024).toFixed(1)} KB</small></div><button class="btn ghost small" type="button" data-action="download-backup" data-name="${esc(b.name)}">${ICON.download}下载</button></div>`).join('')}</div>` : `<div class="note-box spaced-sm">还没有本地备份。点击上方按钮可创建包含一致 SQLite 快照、配置与模型自动启动配置的单个 tar.gz 文件。</div>`}
+            <div class="note-box spaced-sm"><b>恢复：</b>先从系统托盘退出芙芙，再在程序目录执行 <code>node scripts/fufu-restore.mjs --data-dir="&lt;数据目录&gt;" --backup="&lt;下载的备份&gt;" --yes</code>。恢复前会校验哈希并把当前数据再备份为“恢复前自动”快照。<br><b>隐私：</b>备份含完整聊天记录与 DPAPI 密文，<b>不加密且不会上传</b>，请本地妥善保管。迁移到新电脑后登录账户/聊天保留，但模型 API Key 必须重新填写。</div>
+            <div class="backup-actions"><button class="btn ghost small" type="button" data-action="copy-text" data-text="${esc(`node scripts/fufu-restore.mjs --data-dir="${ov.server.dataDir}" --backup="<备份文件路径>" --yes`)}">${ICON.copy}复制恢复命令</button><span>数据目录：${esc(ov.server.dataDir)}</span></div>
+          </div>
         </section>
         <section class="card settings-card">
           <div class="settings-card-head"><h3>安全边界</h3><p>项目以「电脑端账户体系 + 设备归属」为核心信任边界，Funnel 只负责把请求送到这台电脑。</p></div>
@@ -1172,6 +1181,25 @@ async function downloadExport() {
   }
 }
 
+async function createLocalBackup(btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('/api/admin/backups', { method: 'POST', body: { label: '' } });
+    toast(`本地备份已创建：${res.backup.name}（${Math.round(res.backup.size / 1024)} KB）`);
+    await refreshData();
+  } catch (err) { toast(err?.message || '创建备份失败'); if (btn) btn.disabled = false; }
+}
+
+async function downloadBackup(name) {
+  try {
+    const res = await fetch(`/api/admin/backups/${encodeURIComponent(name)}/download`, { headers: adminToken ? { 'X-Admin-Token': adminToken } : {} });
+    if (!res.ok) { let msg = `下载失败（HTTP ${res.status}）`; try { msg = (await res.json())?.error?.message || msg; } catch { /* ignore */ } throw new Error(msg); }
+    const blob = await res.blob(); const url = URL.createObjectURL(blob); const a = document.createElement('a');
+    a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1500);
+    toast('备份下载已开始；请妥善保管这个未加密文件');
+  } catch (err) { toast(err?.message || '下载备份失败'); }
+}
+
 async function handleViewClick(e) {
   const actionEl = e.target.closest('[data-action]');
   if (actionEl) {
@@ -1202,6 +1230,8 @@ async function handleViewClick(e) {
     if (action === 'clear-conversations') return armButton(actionEl, '再点一次清空全部对话', () => clearAllConversations());
     if (action === 'funnel-toggle') return toggleFunnel(actionEl.dataset.enable === '1');
     if (action === 'export-all') return downloadExport();
+    if (action === 'create-backup') return createLocalBackup(actionEl);
+    if (action === 'download-backup') return downloadBackup(actionEl.dataset.name || '');
     if (action === 'refresh-data') return refreshData().then(() => toast('数据已刷新'));
     if (action === 'open-onboarding') { onboarding.open(); return; }
     return;
