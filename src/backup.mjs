@@ -135,6 +135,7 @@ export function createBackup(dataDir, { db = null, kind = 'manual', fromVersion 
     fs.writeFileSync(tmpOut, gz, { mode: 0o600 });
     if (fs.existsSync(finalPath)) { filename = `${prefix}-${stamp(now)}-${crypto.randomBytes(2).toString('hex')}${BACKUP_EXT}`; finalPath = path.join(outDir, filename); }
     fs.renameSync(tmpOut, finalPath);
+    pruneAutomaticBackups(dir);
     return { name: filename, size: gz.length, sha256: sha256(gz), createdAt: now.toISOString(), manifest };
   } finally {
     try { if (ownDb) ownDb.close(); } catch { /* ignore */ }
@@ -149,6 +150,15 @@ export function listBackups(dataDir) {
     const kind = name.startsWith('pre-migration-') ? 'pre-migration' : name.startsWith('pre-restore-') ? 'pre-restore' : 'manual';
     return { name, size: st.size, modifiedAt: st.mtimeMs, kind };
   }).sort((a, b) => b.modifiedAt - a.modifiedAt);
+}
+
+/** 自动快照保留上限（默认 10，环境变量 FUFU_AUTO_BACKUP_KEEP=1..100）；只清理 pre-migration/pre-restore，手动备份永不自动删除。 */
+export function pruneAutomaticBackups(dataDir, keep = Number(process.env.FUFU_AUTO_BACKUP_KEEP) || 10) {
+  const limit = Math.max(1, Math.min(100, Math.floor(Number(keep) || 10)));
+  const automatic = listBackups(dataDir).filter((b) => b.kind === 'pre-migration' || b.kind === 'pre-restore');
+  const removed = [];
+  for (const old of automatic.slice(limit)) { try { fs.unlinkSync(path.join(backupDir(dataDir), old.name)); removed.push(old.name); } catch { /* ignore */ } }
+  return { keep: limit, removed };
 }
 
 export function resolveBackupFile(dataDir, name) {

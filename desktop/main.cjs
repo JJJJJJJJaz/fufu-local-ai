@@ -14,9 +14,10 @@ const { pathToFileURL } = require('url');
 const PRODUCT = '芙芙启动器';
 const APP_UID = 'FufuLauncher';
 const LOOPBACK = '127.0.0.1';
-// 默认只监听回环；仅在维护者/用户明确设置 FUFU_LAN_ACCESS=1 时绑定 LAN。明文 HTTP 仅用于可信私有局域网。
-const LAN_ACCESS = String(process.env.FUFU_LAN_ACCESS || '').trim() === '1';
-const HOST = LAN_ACCESS ? '0.0.0.0' : LOOPBACK;
+// 默认只监听回环；只有显式设置 FUFU_LAN_ADDRESS=<选定的私有 IPv4> 才绑定该单地址。明文 HTTP 仅用于可信私有局域网。
+const LAN_ADDRESS = String(process.env.FUFU_LAN_ADDRESS || '').trim();
+const LAN_ACCESS = !!LAN_ADDRESS;
+const HOST = LAN_ACCESS ? LAN_ADDRESS : LOOPBACK;
 const PORT = Number(process.env.APP_PORT || 8787);
 const SMOKE = process.argv.includes('--smoke-test');
 const SMOKE_RESULT = process.env.FUFU_SMOKE_RESULT || '';
@@ -190,7 +191,7 @@ async function retryModelServices() {
 
 async function pingGateway(timeoutMs = 900) {
   try {
-    const res = await fetch(`http://${LOOPBACK}:${PORT}/api/ping`, { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(`http://${HOST}:${PORT}/api/ping`, { signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return null;
     const data = await res.json();
     return data && ['fufu-local-ai', 'jinshan-local-ai'].includes(data.app) ? data : null;
@@ -228,7 +229,7 @@ async function ensureGateway() {
     dbg(`spawn ${nodeExe}`);
     gatewayProcess = spawn(nodeExe, [path.join(APP_ROOT, 'server.mjs')], {
       cwd: APP_ROOT, windowsHide: true, detached: false,
-      env: { ...process.env, APP_HOST: HOST, APP_PORT: String(PORT), JINSHAN_DATA_DIR: DATA_DIR, FUFU_LAN_ACCESS: LAN_ACCESS ? '1' : '' },
+      env: { ...process.env, APP_HOST: HOST, APP_PORT: String(PORT), JINSHAN_DATA_DIR: DATA_DIR, FUFU_LAN_ADDRESS: LAN_ADDRESS },
       stdio: ['ignore', outFd, errFd]
     });
     try { fs.closeSync(outFd); fs.closeSync(errFd); } catch { /* ignore */ }
@@ -263,7 +264,7 @@ async function stopGatewayFromApp() {
 }
 
 function adminUrl(token) {
-  return `http://${LOOPBACK}:${PORT}/admin${token ? '#token=' + encodeURIComponent(token) : ''}`;
+  return `http://${HOST}:${PORT}/admin${token ? '#token=' + encodeURIComponent(token) : ''}`;
 }
 
 async function openConsole() {
@@ -302,7 +303,7 @@ async function openConsole() {
     return { action: 'deny' };
   });
   mainWindow.webContents.on('will-navigate', (e, url) => {
-    if (url.startsWith(`http://${LOOPBACK}:${PORT}/`) || url.startsWith(`http://localhost:${PORT}/`)) return;
+    if (url.startsWith(`http://${HOST}:${PORT}/`) || url.startsWith(`http://localhost:${PORT}/`)) return;
     e.preventDefault();
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
   });
@@ -341,7 +342,7 @@ function buildTrayMenu() {
   items.push(
     { type: 'separator' },
     { label: '打开电脑控制台', click: () => openConsole() },
-    { label: '在浏览器打开手机网页', click: () => shell.openExternal(`http://${LOOPBACK}:${PORT}/`) },
+    { label: '在浏览器打开手机网页', click: () => shell.openExternal(`http://${HOST}:${PORT}/`) },
     { label: '打开数据目录', click: () => { try { fs.mkdirSync(DATA_DIR || resolveDataDir(), { recursive: true }); shell.openPath(DATA_DIR || resolveDataDir()); } catch { /* ignore */ } } },
     { type: 'separator' },
     { label: '开机自动启动', type: 'checkbox', checked: autoLaunchEnabled(), click: (item) => { setAutoLaunch(item.checked); refreshTray(); } },

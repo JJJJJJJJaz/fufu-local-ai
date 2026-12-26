@@ -123,3 +123,20 @@ test('升级前自动快照：旧版本/无标记数据先备份再加载；同�
   fs.rmSync(backupDir(dataDir), { recursive: true, force: true }); fs.writeFileSync(backupDir(dataDir), 'not-a-directory');
   assert.throws(() => createGateway({ dataDir, machineId: 'upgrade-test', env: { JINSHAN_DISABLE_TAILSCALE: '1' }, logger: quiet }), /升级前自动备份失败/);
 });
+
+test('自动快照保留上限：只修剪 pre-migration/pre-restore，手动备份永久保留', async () => {
+  const dataDir = path.join(TMP, 'retention'); fs.mkdirSync(dataDir, { recursive: true });
+  const gw = createGateway({ dataDir, machineId: 'retention-test', env: { JINSHAN_DISABLE_TAILSCALE: '1' }, logger: quiet }); await gw.listen(0, '127.0.0.1'); await gw.close();
+  const { createBackup, pruneAutomaticBackups } = await import('../src/backup.mjs');
+  const manual = createBackup(dataDir, { kind: 'manual' });
+  const envBefore = process.env.FUFU_AUTO_BACKUP_KEEP;
+  try {
+    process.env.FUFU_AUTO_BACKUP_KEEP = '2';
+    for (let i = 0; i < 4; i++) createBackup(dataDir, { kind: 'pre-restore', fromVersion: 'test' });
+    const all = listBackups(dataDir);
+    assert.equal(all.filter((b) => b.kind === 'manual').length, 1);
+    assert.equal(all.filter((b) => b.kind === 'pre-restore').length, 2, '仅保留最近 2 个自动快照');
+    assert.ok(all.some((b) => b.name === manual.name), '手动备份不受自动修剪影响');
+    assert.equal(pruneAutomaticBackups(dataDir, 2).keep, 2);
+  } finally { if (envBefore === undefined) delete process.env.FUFU_AUTO_BACKUP_KEEP; else process.env.FUFU_AUTO_BACKUP_KEEP = envBefore; }
+});

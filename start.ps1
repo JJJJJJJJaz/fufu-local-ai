@@ -4,7 +4,7 @@
     .\start.ps1                    启动并打开电脑控制台独立窗口
     .\start.ps1 -NoBrowser         只启动服务
     .\start.ps1 -Port 8790         使用其他本地端口
-    .\start.ps1 -Lan              显式允许可信私有局域网 HTTP 访问（手机需手动填电脑 IP；仅可信 Wi-Fi）
+    .\start.ps1 -LanAddress 192.168.1.50  仅在指定一个私有 IPv4 上启用可信局域网 HTTP（须先改默认管理员密码）
   说明：服务只监听 127.0.0.1，由 Tailscale Serve 对私有网络发布；不会改动防火墙或安装任何软件。
 #>
 [CmdletBinding()]
@@ -12,13 +12,13 @@ param(
   [int]$Port = 8787,
   [switch]$NoBrowser,
   [switch]$SmokeTest,
-  [switch]$Lan
+  [string]$LanAddress = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location -LiteralPath $root
-$version = '0.1.1'
+$version = '0.1.2'
 
 if ($Port -lt 1024 -or $Port -gt 65535) {
   Write-Host '端口应在 1024 - 65535 之间。' -ForegroundColor Yellow
@@ -31,20 +31,22 @@ if (-not $nodeCmd) {
   exit 1
 }
 
-if ($Lan) {
-  $env:APP_HOST = '0.0.0.0'
-  $env:FUFU_LAN_ACCESS = '1'
-  Write-Host '已开启可选 LAN 监听：仅用于可信私有局域网，HTTP 不加密；手机访问地址见控制台/向导。' -ForegroundColor Yellow
+if ($LanAddress) {
+  if ($LanAddress -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)') { Write-Host 'LanAddress 必须是选定的私有 IPv4（10.x、192.168.x 或 172.16-31.x），不能使用 0.0.0.0。' -ForegroundColor Red; exit 1 }
+  $env:APP_HOST = $LanAddress
+  $env:FUFU_LAN_ADDRESS = $LanAddress
+  Write-Host "仅绑定选定私有地址 $LanAddress 的 LAN 模式：明文 HTTP，只用于可信 Wi-Fi；默认管理员密码未修改时将拒绝启动。" -ForegroundColor Yellow
 } else {
   $env:APP_HOST = '127.0.0.1'
-  $env:FUFU_LAN_ACCESS = ''
+  $env:FUFU_LAN_ADDRESS = ''
 }
 $env:APP_PORT = "$Port"
+$probeHost = if ($LanAddress) { $LanAddress } else { '127.0.0.1' }
 
 function Test-Gateway {
   param([int]$p)
   try {
-    $r = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$p/api/ping" -TimeoutSec 1
+    $r = Invoke-WebRequest -UseBasicParsing -Uri "http://${probeHost}:$p/api/ping" -TimeoutSec 1
     if ($r.StatusCode -eq 200) { return ($r.Content | ConvertFrom-Json) }
   } catch { }
   return $null
@@ -90,7 +92,7 @@ function Open-AdminWindow {
 
 function Show-Summary {
   param($overview, [int]$p)
-  $adminUrl = "http://127.0.0.1:$p/admin"
+  $adminUrl = "http://${probeHost}:$p/admin"
   $ts = $overview.tailscale
   $remote = ''
   if ($overview.server.publicUrl) { $remote = $overview.server.publicUrl }
@@ -151,12 +153,12 @@ $existing = Test-Gateway -p $Port
 if ($existing -and $existing.app -eq 'fufu-local-ai') {
   Write-Host "检测到芙芙已在 127.0.0.1:$Port 运行。" -ForegroundColor Cyan
   $adminToken = Get-AdminToken
-  $adminUrl = "http://127.0.0.1:$Port/admin"
+  $adminUrl = "http://${probeHost}:$Port/admin"
   if ($adminToken) { $adminUrl = "$adminUrl#token=$adminToken" }
   try {
     $headers = @{}
     if ($adminToken) { $headers['X-Admin-Token'] = $adminToken }
-    $ov = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/admin/overview" -Headers $headers -TimeoutSec 3
+    $ov = Invoke-RestMethod -Uri "http://${probeHost}:$Port/api/admin/overview" -Headers $headers -TimeoutSec 3
     Show-Summary -overview $ov -p $Port
   } catch { }
   if (-not $NoBrowser) { Open-AdminWindow -url $adminUrl | Out-Null }
@@ -215,7 +217,7 @@ try {
   $adminToken = Get-AdminToken
   $headers = @{}
   if ($adminToken) { $headers['X-Admin-Token'] = $adminToken }
-  $overview = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/admin/overview" -Headers $headers -TimeoutSec 4
+  $overview = Invoke-RestMethod -Uri "http://${probeHost}:$Port/api/admin/overview" -Headers $headers -TimeoutSec 4
   Show-Summary -overview $overview -p $Port
 } catch {
   Write-Host "芙芙已启动在 127.0.0.1:$Port，但读取摘要失败：$($_.Exception.Message)" -ForegroundColor Yellow
@@ -229,7 +231,7 @@ if ($SmokeTest) {
 }
 
 if (-not $NoBrowser) {
-  $adminUrl = "http://127.0.0.1:$Port/admin"
+  $adminUrl = "http://${probeHost}:$Port/admin"
   if ($adminToken) { $adminUrl = "$adminUrl#token=$adminToken" }
   if (Open-AdminWindow -url $adminUrl) {
     Write-Host '  电脑控制台已在独立窗口打开。' -ForegroundColor DarkGray

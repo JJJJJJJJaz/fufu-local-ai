@@ -95,27 +95,31 @@ function readMachineGuid() {
   return cachedMachineGuid;
 }
 
-function isLocalAdminHost(req) {
-  const remote = String(req.socket?.remoteAddress || '');
-  // 管理控制台必须同时是真实的回环 TCP 对端与回环 Host，不能靠伪造 Host 从局域网绕过。
-  const remoteLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
-  if (!remoteLoopback) return false;
+function normalizedPeer(req) {
+  return String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+}
+
+function isPrivateLanIPv4(ip) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(ip || ''));
+  if (!m || m.slice(1).some((n) => Number(n) > 255)) return false;
+  return m[1] === '10' || (m[1] === '192' && m[2] === '168') || (m[1] === '172' && Number(m[2]) >= 16 && Number(m[2]) <= 31);
+}
+
+function isLocalAdminHost(req, selectedLanAddress = '') {
+  const remote = normalizedPeer(req);
   const host = String(req.headers.host || '').toLowerCase();
-  return /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host);
+  // 默认仅真实的回环 TCP 对端 + 回环 Host。显式选定的私有 LAN 地址只允许本机通过该地址打开控制台；
+  // 其他局域网设备的源地址不等于本机选定地址，即使伪造 Host:127.0.0.1 也不能进入管理接口。
+  if (remote === '127.0.0.1' || remote === '::1') return /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host);
+  return !!selectedLanAddress && remote === selectedLanAddress && host === `${selectedLanAddress}:${req.socket?.localPort || ''}`.toLowerCase();
 }
 
 function lanAccessInfo(server, env) {
   const bound = String(server?.address()?.address || '');
-  const enabled = bound === '0.0.0.0' || bound === '::';
+  const enabled = isPrivateLanIPv4(bound);
   if (!enabled) return { enabled: false, urls: [] };
   const port = server.address()?.port || Number(env.APP_PORT) || 8787;
-  const urls = [];
-  for (const list of Object.values(os.networkInterfaces())) {
-    for (const item of list || []) {
-      if (item.family === 'IPv4' && !item.internal && !item.address.startsWith('169.254.') && !item.address.startsWith('100.')) urls.push(`http://${item.address}:${port}/`);
-    }
-  }
-  return { enabled: true, urls: [...new Set(urls)] };
+  return { enabled: true, urls: [`http://${bound}:${port}/`], address: bound };
 }
 
 function baseHeaders(extra = {}) {
@@ -883,7 +887,7 @@ export function createGateway(options = {}) {
   }
 
   async function handleAdmin(req, res, url) {
-    if (!isLocalAdminHost(req)) throw new HttpError(403, 'admin_local_only', '电脑端控制台只能在这台电脑上打开（127.0.0.1）。');
+    if (!isLocalAdminHost(req, boundAdminAddress())) throw new HttpError(403, 'admin_local_only', '电脑端控制台只能在这台电脑上打开。');
     if (!hasValidAdminToken(req)) {
       throw new HttpError(401, 'admin_auth_required', '需要电脑端管理密钥。请通过启动器打开控制台，或在锁定页输入 data/admin-token.txt 里的管理密钥。');
     }
@@ -1293,13 +1297,18 @@ export function createGateway(options = {}) {
     });
   }
 
+  function boundAdminAddress() {
+    const bound = String(server.address()?.address || '').replace(/^::ffff:/, '');
+    return isPrivateLanIPv4(bound) ? bound : '';
+  }
+
   async function handleRequest(req, res) {
     const url = new URL(req.url || '/', 'http://localhost');
     const pathname = url.pathname;
     if (pathname.startsWith('/api/admin/') || pathname === '/api/admin') return handleAdmin(req, res, url);
     if (pathname.startsWith('/api/')) return handleApi(req, res, url);
     if (pathname === '/admin' || pathname.startsWith('/admin/')) {
-      if (!isLocalAdminHost(req)) throw new HttpError(403, 'admin_local_only', '电脑端控制台只能在这台电脑上打开。');
+      if (!isLocalAdminHost(req, boundAdminAddress())) throw new HttpError(403, 'admin_local_only', '电脑端控制台只能在这台电脑上打开。');
       return serveStatic(req, res, pathname);
     }
     return serveStatic(req, res, pathname);
@@ -1320,6 +1329,14 @@ export function createGateway(options = {}) {
   return {
     server, config, store, dataDir, env, adminToken, adminTokenFile,
     async listen(port = 8787, host = '127.0.0.1') {
+      const normalizedHost = String(host || '').replace(/^::ffff:/, '');
+      if (normalizedHost !== '127.0.0.1' && normalizedHost !== '::1') {
+        if (!isPrivateLanIPv4(normalizedHost)) throw new Error('LAN 模式必须显式指定一个私有 IPv4 地址（10.x / 172.16–31.x / 192.168.x），不能绑定 0.0.0.0 或公网地址。');
+        const admin = store.getDefaultAdmin();
+        if (admin && admin.role === 'admin' && !admin.disabled_at && verifyPassword(DEFAULT_ADMIN_INITIAL_PASSWORD, admin.password_hash)) {
+          throw new Error('默认管理员仍使用公开初始密码，禁止开启局域网访问。请先在本机控制台修改管理员密码。');
+        }
+      }
       await new Promise((resolve, reject) => {
         const onError = (err) => { server.removeListener('listening', onListening); reject(err); };
         const onListening = () => { server.removeListener('error', onError); resolve(); };

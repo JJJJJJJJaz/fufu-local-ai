@@ -1,4 +1,4 @@
-# 芙芙 · Fufu v0.1.1
+# 芙芙 · Fufu v0.1.2
 
 > 一套可自托管的本地 AI 网页聊天网关：电脑端负责模型、账户、密钥与记录；手机端用浏览器登录即可聊天。
 
@@ -20,11 +20,11 @@
 
 ## 下载安装（通用发行版）
 
-官方二进制安装包发布在 [GitHub Releases · v0.1.1](https://github.com/JJJJJJJJaz/fufu-local-ai/releases/tag/v0.1.1)。它们是**去个人化的通用版**：不包含维护者的真实数据、模型密钥、DPAPI 密文、电脑用户名或个人 Funnel 地址。
+官方二进制安装包发布在 [GitHub Releases · v0.1.2](https://github.com/JJJJJJJJaz/fufu-local-ai/releases/tag/v0.1.2)。它们是**去个人化的通用版**：不包含维护者的真实数据、模型密钥、DPAPI 密文、电脑用户名或个人 Funnel 地址。
 
 | 安装包 | 适用平台 | 版本 | 首次启动需要做什么 |
 |---|---|---|---|
-| `Fufu-Setup-0.1.1.exe` | Windows 10/11 x64 | 桌面端 0.1.1（内置配套通用手机端 0.1.1） | 安装并启动芙芙，按控制台首次配置向导修改默认管理员密码、检测并连接自己的模型、生成手机入口二维码；内置 Node.js 运行时，不需要另装 Node |
+| `Fufu-Setup-0.1.2.exe` | Windows 10/11 x64 | 桌面端 0.1.2（内置配套通用手机端 0.1.1） | 安装并启动芙芙，按控制台首次配置向导修改默认管理员密码、检测并连接自己的模型、生成手机入口二维码；内置 Node.js 运行时，不需要另装 Node |
 | `Fufu-Mobile-0.1.1.apk` | Android 8.0+（minSdk 26） | 手机端 0.1.1（versionCode 2） | 打开后填写**你自己电脑**的芙芙地址（如 HTTPS Funnel 地址）；通用版不预置任何人的服务器 |
 
 - Windows 安装包目前未做 Authenticode 代码签名，SmartScreen 可能提示“未知发布者”；请只从本仓库 Releases 下载并核对 `SHA256SUMS.txt`。
@@ -189,12 +189,12 @@ Android Chrome 菜单「添加到主屏幕 / 安装应用」；iPhone Safari 分
 - 自动启动网关子进程（独立现代 Node.js，支持 `node:sqlite`）；退出启动器时同步结束由它拉起的网关。若检测到脚本实例已在 8787 端口运行，会直接复用而不会重复启动或强行结束它。
 - 可选「开机自动启动」「阻止系统睡眠」；可重启由桌面壳管理的本地网关。
 - **本地模型自动启动**：启动时先按 `<dataDir>/model-services.json` 健康检查；模型已在线直接复用，未运行则自动拉起对应服务，显示水蓝启动进度窗，等健康端点确认模型已加载后才启动网关并打开控制台。模型进程日志在 `data/logs/model-<id>.out.log`；若失败显示原因/日志位置并仍可打开控制台排查。托盘显示模型状态，失败时可右键“重试自动启动本地模型”。退出桌面应用时只停止由本次启动器拉起的模型进程树；外部手动启动/复用的模型不会被关闭。
-- 单文件安装包 `Fufu-Setup-0.1.1.exe`：WinForms 安装向导（可选择目录、进度条、完成后启动），释放运行时与网关源码到安装目录，创建桌面与开始菜单快捷方式，并注册当前用户的卸载项；`FufuUninstall.exe` 卸载程序并保留用户数据。
+- 单文件安装包 `Fufu-Setup-0.1.2.exe`：WinForms 安装向导（可选择目录、进度条、完成后启动），释放运行时与网关源码到安装目录，创建桌面与开始菜单快捷方式，并注册当前用户的卸载项；`FufuUninstall.exe` 卸载程序并保留用户数据。
 - 数据目录选择顺序：`FUFU_DATA_DIR` / `JINSHAN_DATA_DIR` 环境变量 → `%APPDATA%\FufuLauncher\launcher.json` 的 `dataDir` → 可执行文件同级 `data/`（便携部署）→ 默认 `%APPDATA%\FufuLauncher\data`。
 - 安装包与程序当前未进行商业代码签名，Windows SmartScreen 可能显示“未知发布者”；请只使用版权人 `JJJJJJJJaz` 发布的文件。第三方 Electron/Chromium/Node 运行时保留各自许可文件。
 - **图形化首次配置向导（v0.1.1）**：全新实例确认版权声明并解锁控制台后自动打开五步水蓝向导。① 修改公开默认管理员密码（至少 10 字符、需二次确认，不能沿用 `admin123456`；旧会话撤销）；② 检查固定回环端口上的 Ollama / LM Studio / llama.cpp / PolyStrata 等 OpenAI 兼容服务并列出真实模型 ID，也可选择第三方 API；保存后自动调用 `/models` 测试，成功后替换占位模型，API Key 输入后从向导清除、由 DPAPI 加密且不回显；③ 引导安装/登录 Tailscale Funnel，可一键开启并展示 HTTPS 地址与二维码；④ 汇总安全/模型/手机访问状态，警告不会因跳过而消失。已有配置的升级实例自动视为已完成，不会强制覆盖；之后可从总览横幅/“重新打开配置向导”再次打开。模型自动启动的图形化编辑器仍属后续。
-- **本地备份/恢复与升级前快照**：控制台“设置与连接 → 本机数据与备份”可立即创建/下载一致快照（tar.gz：SQLite `VACUUM INTO`、`config.json` DPAPI 密文、可选 `model-services.json`；含清单和各文件 SHA-256）。离线恢复先退出芙芙，再运行 `node scripts/fufu-restore.mjs --data-dir=<数据目录> --backup=<备份> --yes`；归档校验失败/网关仍在运行时拒绝，恢复前自动保存 `pre-restore-*.tar.gz`，验证后替换 DB/config 并清除旧 WAL/SHM。新版本首次打开旧数据（版本标记不同）会先自动创建 `pre-migration-*.tar.gz`，失败则停止加载以保护原数据。备份**不加密、不上传**，请本地保护；跨电脑聊天/登录密码随 SQLite 保留，但模型 API Key 的 DPAPI 密文需在新电脑重新填写。也可用 `node scripts/fufu-backup.mjs --list` 离线查看。
-- **可选局域网模式（默认关闭）**：默认仍只监听 `127.0.0.1`。只有维护者显式设置环境变量 `FUFU_LAN_ACCESS=1`（桌面版）或运行 `start.ps1 -Lan`，网关才绑定 LAN 接口；管理 API 同时校验真实回环 TCP 对端和回环 Host，防止伪造 Host 绕过。向导/控制台收到 `lan` 地址后，当 Funnel 未开启时展示同 Wi-Fi 的 HTTP 地址与二维码；有公网地址时优先 HTTPS Funnel，仍列出 LAN 地址。**LAN 是明文 HTTP，只适合可信私有 Wi-Fi，不要用于公共网络；Windows 防火墙首次可能需允许专用网络访问。** 可用 `tests/lan.test.mjs` 验证 opt-in 与地址边界。
+- **本地备份/恢复与升级前快照**：控制台“设置与连接 → 本机数据与备份”可立即创建/下载一致快照（tar.gz：SQLite `VACUUM INTO`、`config.json` DPAPI 密文、可选 `model-services.json`；含清单和各文件 SHA-256）。离线恢复先退出芙芙，再运行 `node scripts/fufu-restore.mjs --data-dir=<数据目录> --backup=<备份> --yes`；归档校验失败/网关仍在运行时拒绝，恢复前自动保存 `pre-restore-*.tar.gz`，验证后替换 DB/config 并清除旧 WAL/SHM。新版本首次打开旧数据（版本标记不同）会先自动创建 `pre-migration-*.tar.gz`，失败则停止加载以保护原数据。自动快照只清理超出保留数的 `pre-migration/pre-restore`（默认最近 10 份，`FUFU_AUTO_BACKUP_KEEP` 可调），手动备份永不自动删除。备份**不加密、不上传**、当前仅用 SHA-256 防损坏而非防恶意篡改或保密，请本地保护；跨电脑聊天/登录密码随 SQLite 保留，但模型 API Key 的 DPAPI 密文需在新电脑重新填写。也可用 `node scripts/fufu-backup.mjs --list` 离线查看。
+- **可选局域网模式（默认关闭）**：默认仍只监听 `127.0.0.1`。只有显式设置环境变量 `FUFU_LAN_ADDRESS=<选定的私有 IPv4>`（桌面版）或运行 `start.ps1 -LanAddress <地址>`，网关才仅绑定该一个私网地址；禁止 `0.0.0.0`、公网地址以及仍使用公开初始密码的管理员开启 LAN。管理 API 同时校验真实 TCP 对端与 Host，防止其他局域网设备伪造 `Host:127.0.0.1` 绕过。向导/控制台收到 `lan` 地址后，当 Funnel 未开启时展示同 Wi-Fi 的 HTTP 地址与二维码；有公网地址时优先 HTTPS Funnel，仍列出 LAN 地址。**LAN 是明文 HTTP，只适合可信私有 Wi-Fi，不要用于公共网络；Windows 防火墙首次可能需允许专用网络访问。** 可用 `tests/lan.test.mjs` 验证 opt-in 与地址边界。
 
 从源码重新构建（Windows 10/11、Node.js ≥22.5、.NET Framework 4.x）：
 
@@ -202,7 +202,7 @@ Android Chrome 菜单「添加到主屏幕 / 安装应用」；iPhone Safari 分
 cd desktop
 npm install                               # 安装 Electron 开发运行时（仅桌面构建；网关无第三方依赖）
 node scripts/build-windows.mjs --out=dist/win32-x64
-# 产物：dist/win32-x64/Fufu-Setup-0.1.1.exe 与便携目录 Fufu-0.1.1-win32-x64/
+# 产物：dist/win32-x64/Fufu-Setup-0.1.1.exe 与便携目录 Fufu-0.1.2-win32-x64/
 ```
 
 打包脚本也支持复用本机 `%LOCALAPPDATA%\electron\Cache` 中已下载的 Electron zip：`--electron-zip=<路径>`。安装器静默参数（供自动化/测试）：`/S`、`/DIR=<ASCII 安装目录>`、`/NOLAUNCH`、`/NOSHORTCUTS`。若自动安装遇到路径编码问题，可先把安装包复制到纯英文路径再运行；安装后的程序可位于中文目录。
@@ -335,7 +335,7 @@ node android\scripts\build-android.mjs --sdk=D:\APP\AndroidSdk --out=android\dis
 ```powershell
 Set-Location <解压后的 v0.1.1 目录>
 
-# 后端、启动监督、手机 OTA 与首次向导 41 项：账户/邀请码/同步/权限/永久删除 12 + 基础 12 + 自动压缩 7 + DPAPI 3 + 模型自动启动监督 3 + 手机更新发布/下载接口 2 + 首次向导状态/API 2
+# 后端、启动监督、手机 OTA、首次向导、备份与 LAN 46 项：账户/邀请码/同步/权限/永久删除 12 + 基础 12 + 自动压缩 7 + DPAPI 3 + 模型自动启动监督 3 + 手机更新发布/下载接口 2 + 首次向导状态/API 2 + 备份恢复/保留策略 4 + LAN 1
 node tests\accounts.test.mjs
 node tests\relay.test.mjs
 node tests\memory.test.mjs
@@ -372,7 +372,7 @@ node tests\demo-server.mjs
 - 不包含备份恢复/导入；导出为单向 JSON。
 - 不做并发排队/配额、账户自助删除界面、云端中转、复杂计费、多租户隔离。
 - 手机优先使用网页/PWA；Android WebView APK v0.1.1 已构建并内置用户确认式应用更新（依赖电脑网关，非本地推理 App），尚无 iOS IPA、离线模型、推送通知/后台常驻服务；待真机验证后再扩大分发。
-- Windows 桌面版 v0.1.1 已实现基础托盘/自启/阻止睡眠/本地模型自动启动/安装包与卸载器，以及控制台图形化首次配置向导（管理员安全、常见本机服务发现与模型配置测试、手机入口引导/二维码）；后续可扩展：代码签名、桌面自动更新、图形化模型自动启动编辑器、内置模型下载器、备份恢复、更多模型适配、导出加密等。修改核心源代码或任何商业使用均须事先取得版权人 JJJJJJJJaz 的明确批准。
+- Windows 桌面版 v0.1.2 已实现基础托盘/自启/阻止睡眠/本地模型自动启动/安装包与卸载器，以及控制台图形化首次配置向导（管理员安全、常见本机服务发现与模型配置测试、手机入口引导/二维码）；后续可扩展：代码签名、桌面自动更新、图形化模型自动启动编辑器、内置模型下载器、备份恢复、更多模型适配、导出加密等。修改核心源代码或任何商业使用均须事先取得版权人 JJJJJJJJaz 的明确批准。
 
 ## 许可证
 
