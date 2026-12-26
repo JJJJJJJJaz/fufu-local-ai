@@ -94,5 +94,86 @@ jobs:
         with:
           name: fufu-chrome-e2e-screenshots
           path: tests/.tmp/screenshots/*.png
-          if-no-files-found: warn
-          retention-days: 7
+            if-no-files-found: warn
+            retention-days: 7
+
+  linux-docker-host:
+    name: Linux / Docker headless host (real Ubuntu container)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Linux file vault, CLI and deployment static audit
+        run: |
+          node tests/linux-host.test.mjs
+          node tests/linux-deploy-config.test.mjs
+      - name: Build real Docker image
+        run: docker build --tag fufu-host:ci --file Dockerfile .
+      - name: Run non-root container and wait for real healthcheck
+        run: |
+          docker run -d --name fufu-ci --init --restart no \
+            -p 127.0.0.1:18787:8787 --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            fufu-host:ci
+          status=starting
+          for i in $(seq 1 55); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' fufu-ci)
+            echo "attempt $i health=$status"
+            if [ "$status" = "healthy" ]; then break; fi
+            if [ "$status" = "unhealthy" ]; then docker logs fufu-ci; exit 1; fi
+            sleep 2
+          done
+          test "$status" = "healthy"
+          docker exec fufu-ci id -u | grep -qx 1000
+          echo '容器用户不是root(UID1000)；真实 /api/ping 健康检查通过'
+      - name: Verify host master key, encrypted admin token, CLI doctor and management API
+        run: |
+          docker exec fufu-ci node -e "const fs=require('node:fs');const m=fs.statSync('/data/secrets/master.key').mode&0o777;const t=fs.readFileSync('/data/admin-token.txt','utf8').trim();if(m!==0o600)throw Error('master key mode '+m.toString(8));if(!t.startsWith('fufu:aesgcm:v1:'))throw Error('admin token not encrypted');console.log('master.key mode=600, admin token AES-GCM encrypted')"
+          docker exec fufu-ci node bin/fufu-host.mjs doctor > /tmp/fufu-doctor.json
+          node -e "const j=require('/tmp/fufu-doctor.json');if(j.secretProvider!=='file'||!j.databaseExists||j.platform!=='linux/x64')throw Error(JSON.stringify(j));console.log('doctor',j.platform,j.secretProvider,j.node)"
+          docker exec fufu-ci node bin/fufu-host.mjs admin-url --base http://127.0.0.1:8787 > /tmp/fufu-admin-url.txt
+          grep -q '^http://127\.0\.0\.1:8787/admin#token=' /tmp/fufu-admin-url.txt
+          TOKEN=$(sed 's/.*#token=//' /tmp/fufu-admin-url.txt)
+          FUFU_CI_ADMIN_TOKEN="$TOKEN" node scripts/ci-linux-docker-smoke.mjs pre
+          echo "$TOKEN" > /tmp/fufu-admin-token.txt
+          # 远程管理仍必须携带正确高熵令牌：不输出令牌。
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18787/api/admin/overview)" = "401"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Admin-Token: wrong' http://127.0.0.1:18787/api/admin/overview)" = "401"
+          curl -fsS -H "X-Admin-Token: $TOKEN" http://127.0.0.1:18787/api/admin/overview > /tmp/fufu-overview.json
+          echo "管理员远程入口在真实容器中：无token/错token拒绝，有效token可访问；标记账户已建立"
+      - name: Create encrypted backups, mutate after backup, stop/restore/restart and verify rollback
+        run: |
+          docker exec -e FUFU_BACKUP_PASSPHRASE='CI-Migration-Passphrase-2026' fufu-ci node bin/fufu-host.mjs backup-create --label ci-portable > /tmp/fufu-backup.json
+          cat /tmp/fufu-backup.json
+          BACKUP=$(node -p "require('/tmp/fufu-backup.json').file")
+          node -e "const j=require('/tmp/fufu-backup.json');if(!j.encrypted||j.sha256.length!==64)throw Error('backup shape');console.log('portable encrypted backup created',j.file)"
+          TOKEN=$(cat /tmp/fufu-admin-token.txt)
+          FUFU_CI_ADMIN_TOKEN="$TOKEN" node scripts/ci-linux-docker-smoke.mjs extra
+          VOLUME=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' fufu-ci)
+          echo "data volume=$VOLUME backup=$BACKUP"
+          test -n "$VOLUME"
+          docker stop --time 15 fufu-ci
+          docker rm fufu-ci
+          # 用新容器挂载同一卷离线恢复（仅恢复数据，主密钥仍保留在 /data）；容器 entrypoint 改为 node 以运行 CLI。
+          docker run --rm --entrypoint node -e FUFU_BACKUP_PASSPHRASE='CI-Migration-Passphrase-2026' -v "$VOLUME:/data" fufu-host:ci bin/fufu-host.mjs restore "$BACKUP" --yes > /tmp/fufu-restore.json
+          node -e "const j=require('/tmp/fufu-restore.json');if(!j.ok||!j.safetyBackup)throw Error('restore result '+JSON.stringify(j));console.log('offline restore ok; safety backup',j.safetyBackup)"
+          # 重启原镜像，使用同一持久卷和管理密文；不重新初始化数据。
+          docker run -d --name fufu-ci --init --restart no \
+            -p 127.0.0.1:18787:8787 --cap-drop ALL \
+            --security-opt no-new-privileges:true -v "$VOLUME:/data" fufu-host:ci
+          status=starting
+          for i in $(seq 1 55); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' fufu-ci)
+            if [ "$status" = "healthy" ]; then break; fi
+            if [ "$status" = "unhealthy" ]; then docker logs fufu-ci; exit 1; fi
+            sleep 2
+          done
+          test "$status" = "healthy"
+          FUFU_CI_ADMIN_TOKEN="$TOKEN" node scripts/ci-linux-docker-smoke.mjs post
+          echo '真实容器回归通过：备份后账户在恢复后消失，备份前账户和管理员仍可登录'
+      - name: Container logs on failure
+        if: failure()
+        run: docker logs fufu-ci || true
