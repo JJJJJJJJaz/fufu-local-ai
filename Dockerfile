@@ -11,7 +11,9 @@ ENV NODE_ENV=production \
     FUFU_ALLOW_WILDCARD_BIND=1 \
     NODE_OPTIONS=--disable-warning=ExperimentalWarning
 WORKDIR /opt/fufu
-COPY package.json server.mjs LICENSE README.md RELEASE_NOTES.md ./
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
+COPY server.mjs LICENSE README.md RELEASE_NOTES.md ./
 COPY src ./src
 COPY public ./public
 COPY bin ./bin

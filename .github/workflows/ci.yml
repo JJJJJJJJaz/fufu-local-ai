@@ -26,6 +26,10 @@ jobs:
           node-version: 24
       - name: Show runtime
         run: node --version
+      - name: Install locked dependencies and typecheck
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
       - name: Accounts, relay, memory
         run: |
           node tests/accounts.test.mjs
@@ -54,6 +58,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: DPAPI current-user encryption
         run: node tests/dpapi.test.mjs
       - name: Local model lifecycle
@@ -68,6 +74,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Verify installed browser
         shell: pwsh
         run: |
@@ -106,6 +114,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Install locked dependencies and typecheck
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
       - name: Linux file vault, CLI and deployment static audit
         run: |
           node tests/linux-host.test.mjs
