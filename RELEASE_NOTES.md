@@ -1,18 +1,35 @@
-# 芙芙 Fufu v0.8.5 · 扩大抽屉滑动起手区，提高灵敏度
+# 芙芙 Fufu v0.9.0 · Linux／NAS／服务器／Docker 无头主机端（预览）
 
-Windows/网关/前端 **0.8.5**；Android 原生壳 **0.3.4 / versionCode 8**（同一发布证书）。
+本版把 Windows 电脑承担的主机端职责移植到 Linux 主机：网关、账户、可信设备、对话/消息、后台生成、模型连接、备份恢复与管理控制台。**不是手机端替代品**；Android 壳保持 `0.3.4 / versionCode 8`。Windows 桌面端继续保留，并因共享核心修复升级到 `0.9.0`。
 
-## 手感调整
+> **验收边界先说清楚：本开发机没有 Docker/Podman/WSL 发行版且当前非管理员，未能实际执行 docker build/run、Linux systemd 或 NAS/ARM/GPU 验收。** Dockerfile/Compose/systemd 通过静态审计；跨平台保险库用显式文件 provider 在 Node 层实际测试。发布的是可供真实 Linux 主机构建的源码/部署包，不宣称已有验证过的容器镜像。
 
-- 网页可起手的左侧区域：从约 **34px → 96px**（390px 手机宽度约四分之一屏宽）。不必贴最边缘，在左侧头像/正文左缘附近起手向右滑也能打开抽屉。
-- 打开抽屉所需位移：慢滑 **64px → 48px**；轻扫最少位移 **42px → 28px**，速度阈值 0.45 → 0.35。
-- 关闭阈值也降低：慢滑 **-48px → -42px**，快速左扫 -28px → -24px，速度0.5→0.4。
-- 仍要求单指、水平意图明确（位移至少40px且横向大于纵向1.05倍），纵向滚动/斜向下滑不会误开；触摸仅在判定为水平抽屉手势后才阻止默认行为，不影响点按钮、输入或滚动。
-- Android API29+ 系统返回手势排除区同步扩大：34dp → **96dp**（Android每侧排除区上限200dp之内），减少左边缘起手被系统手势导航截走；右边缘返回与三横线按钮仍保留。ROM可能忽略排除请求，不保证所有厂商手势导航生效。
+## Linux/Docker 主机功能
 
-## 验证
+- **跨平台数据目录**：`FUFU_DATA_DIR` / `JINSHAN_DATA_DIR` / `--data-dir`，容器挂 `/data`。
+- **主密钥保险库**：Linux/Docker 默认 `FUFU_SECRET_PROVIDER=file`，首次启动自动生成 `<dataDir>/secrets/master.key`（32字节随机、0600），也可 `FUFU_MASTER_KEY_FILE` 挂载 Docker Secret/外部文件。AES-256-GCM 随机 IV、AAD 认证，API Key/TOTP/管理令牌/机器备份密钥不再明文落盘。显式外部密钥缺失/长度错误拒绝启动，不回退明文。
+- **Windows 保持 DPAPI**：默认不改已有 DPAPI 密文，本版 DPAPI 测试3项、备份加密2项通过。
+- **备份**：移除旧的非 Windows 明文工作密钥分支；机器密钥用同一受保护保险库，跨机迁移用独立口令的加密备份，错误口令/篡改拒绝。恢复仍先安全快照；旧配置中的 Windows DPAPI API Key/TOTP 在 Linux 不会被冒充解密，需重新填写/绑定。
+- **无头 CLI `bin/fufu-host.mjs` / `fufu-host`**：`version`、`doctor`、`admin-url`、`backup-create/list/inspect/restore --yes`。管理密文由主密钥解出仅供可信终端显示；备份口令只读环境变量 `FUFU_BACKUP_PASSPHRASE`，不放命令行参数。
+- **无头管理后台**：`FUFU_ADMIN_ALLOW_REMOTE=1`（options.allowRemoteAdmin）显式允许非回环 Host/Browser 访问 `/api/admin/*`，仍强制独立高熵管理密钥；短于32字符的显式 ADMIN_TOKEN 即使请求远程也不放行。默认仍回环限定。推荐只发布到主机回环并用 SSH 隧道/私有 Tailscale Serve，管理后台不暴露公网。
+- **Dockerfile / docker-compose.yml**：Node 22 bookworm-slim，非root `node`，`/data`卷，健康检查 `/api/ping`，SIGTERM，`init:true`、restart unless-stopped、cap_drop ALL、no-new-privileges、日志轮转、默认发布 `127.0.0.1:8787`，带 host.docker.internal:host-gateway 方便连接宿主机模型。镜像不包含 Windows Electron/模型启动器/凭据。
+- **systemd**：deploy/systemd/fufu-host.service 非root、StateDirectory、ProtectSystem=strict、只数据目录可写、UMask0077、SIGTERM、NoNewPrivileges；fufu.env.example。
+- **模型**：Linux/Docker 主机使用外部 OpenAI 兼容端点（同网 Ollama/llama.cpp、另一台 GPU 电脑、或用户选择的云 API）。容器里的127.0.0.1不是宿主机，文档给出 host.docker.internal/网络服务名/局域网地址；不捆绑 Windows 模型启动器、CUDA/驱动或模型权重。
+- **文档**：docs/LINUX_DOCKER.md 覆盖 Compose、NAS 权限、管理访问、模型、主密钥、Windows→Linux口令迁移、CLI备份恢复、systemd、宿主机Tailscale、未验证边界。
 
-- `tests/browser-check.mjs` 真实 Chrome 手机视口，经 CDP 发送可信触摸事件，**44 项通过**。
-- 专门更新手势用例：起点 **x=90**（旧34px区域之外），向右慢速移动约62px（约360ms，不能靠快速轻扫阈值通过），仍成功打开抽屉；随后抽屉内左滑关闭；左边缘纵向滚动仍然不误开；抽屉「设置」入口正常。
-- Android 0.3.4/code8 实际编译签名 v2/v3 成功，632350字节，SHA-256 `98915c87f8b6fc92f76e5cbd4fb4f7e7df917b6b16ad0025d78e6034c5f06163`。
-- **没有连接 Android 真机/模拟器**：放大后的实际手感、ROM是否尊重96dp排除区域仍需你在手机上安装0.3.4确认。不声称为硬件认证或第三方审计。
+## 验证记录
+
+- 新增 `tests/linux-host.test.mjs` **3项通过**：
+  1. 模拟Linux文件provider：主密钥自动生成/重载、AES-GCM不同IV、篡改/错主密钥拒绝、外部Secret缺失拒绝；API Key与管理令牌密文落盘并重启解密；带口令备份跨目录恢复/安全快照/错误口令拒绝。
+  2. CLI实例：version/doctor/admin-url、带口令环境变量生成与检查备份、不带--yes恢复拒绝、错误口令失败。
+  3. 远程管理：默认非回环Host 403；显式允许后仍无/错token 401、有效高熵token 200；短ADMIN_TOKEN不放行。
+- 新增 `tests/linux-deploy-config.test.mjs` **1项通过**：静态检查Dockerfile COPY源存在、非root/卷/健康检查/SIGTERM；Compose默认回环、持久卷、降权；systemd硬化、管理密钥不进环境文件；Dockerignore排除.env；文档边界。
+- Windows兼容回归：`tests/dpapi.test.mjs`3项、`tests/backup-encryption.test.mjs`2项通过。
+- 这是Node层在Windows上用 `FUFU_SECRET_PROVIDER=file` 模拟Linux保险库的实测，**不是Linux内核/容器实测**。未执行 Docker build/run/Compose health、systemd启动、NAS挂载权限、ARM64、GPU直通或Tailscale容器网络。当前无管理员权限且无Docker/Podman/WSL发行版；不把静态审计当运行验收。
+
+## 附件说明
+
+- `Fufu-Host-0.9.0-source.tar.gz`：Linux/Docker主机源码与部署资产（含Dockerfile、compose、systemd、文档、网页、无头CLI）。在真实Linux主机解压后可 `docker compose up -d --build`；这是**源码包，不是预构建镜像**。
+- `Fufu-Setup-0.9.0.exe`：Windows桌面版，共享核心；内置 Android 0.3.4 APK。
+- `Fufu-Mobile-0.3.4.apk`：与v0.8.5相同，无需因本版重装。
+- `SHA256SUMS.txt`：全部附件校验值。

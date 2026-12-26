@@ -12,7 +12,7 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { VERSION } from './config.mjs';
-import { protectSecret, unprotectSecret, DPAPI_PREFIX } from './dpapi.mjs';
+import { protectSecret, unprotectSecret, isProtectedSecret, DPAPI_PREFIX } from './dpapi.mjs';
 
 export const BACKUP_SCHEMA = 2;
 export const BACKUP_DIR = 'backups';
@@ -91,17 +91,16 @@ function machineBackupKey(dataDir, { create = true } = {}) {
     let key;
     try {
       const stored = fs.readFileSync(keyPath, 'utf8').trim();
-      if (process.platform === 'win32') {
-        if (!stored.startsWith(DPAPI_PREFIX)) throw new Error('本机备份密钥不是 DPAPI 格式');
-        key = Buffer.from(unprotectSecret(stored), 'base64');
-      } else key = Buffer.from(JSON.parse(stored).key, 'base64');
+      // 兼容旧 Windows DPAPI 与 Linux/Docker 主密钥 AES-GCM；不再接受非加密 JSON 工作密钥。
+      if (!isProtectedSecret(stored)) throw new Error('本机备份密钥不是受保护的加密格式；请使用口令备份恢复或从可信备份迁移');
+      key = Buffer.from(unprotectSecret(stored), 'base64');
       if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error('本机备份密钥长度无效');
     } catch (err) { throw new Error(`无法读取本机备份密钥：${err?.message || err}`); }
     machineKeys.set(keyPath, key); return key;
   }
-  if (!create) throw new Error('缺少本机备份密钥：机器加密备份只能在原电脑的同一 Windows 用户下恢复；跨电脑请使用口令导出备份。');
+  if (!create) throw new Error('缺少本机备份密钥：自动加密备份只能在原主机/原数据目录恢复；跨电脑或迁移请使用带口令的备份。');
   const key = crypto.randomBytes(32);
-  const stored = process.platform === 'win32' ? protectSecret(key.toString('base64')) : JSON.stringify({ format: 'fufu-local-key-v1', key: key.toString('base64') });
+  const stored = protectSecret(key.toString('base64'));
   fs.mkdirSync(path.dirname(keyPath), { recursive: true });
   fs.writeFileSync(keyPath + '.tmp', stored, { mode: 0o600 }); fs.renameSync(keyPath + '.tmp', keyPath);
   machineKeys.set(keyPath, key); return key;

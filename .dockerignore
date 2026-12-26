@@ -1,0 +1,15 @@
+.git
+.github
+.env
+data
+desktop
+android
+tests
+scripts
+start.ps1
+*.cmd
+*.log
+*.tmp
+node_modules
+**/.DS_Store
+**/Thumbs.db

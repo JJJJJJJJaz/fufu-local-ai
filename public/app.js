@@ -11,7 +11,7 @@ const LS = {
   hidden: 'jinshan.hidden.v1',
   settings: 'jinshan.settings.v1'
 };
-const VERSION = '0.8.5';
+const VERSION = '0.9.0';
 
 const state = {
   token: localStorage.getItem(LS.token) || '',

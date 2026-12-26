@@ -1,0 +1,40 @@
+[Unit]
+Description=Fufu local AI headless host
+Documentation=file:///opt/fufu/docs/LINUX_DOCKER.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fufu
+Group=fufu
+WorkingDirectory=/opt/fufu
+Environment=NODE_ENV=production
+Environment=FUFU_SECRET_PROVIDER=file
+Environment=FUFU_DATA_DIR=/var/lib/fufu
+Environment=JINSHAN_DATA_DIR=/var/lib/fufu
+Environment=APP_HOST=127.0.0.1
+Environment=APP_PORT=8787
+EnvironmentFile=-/etc/fufu/fufu.env
+ExecStart=/usr/bin/node /opt/fufu/server.mjs
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=45
+KillSignal=SIGTERM
+UMask=0077
+StateDirectory=fufu
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/fufu
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+# 本机回环由宿主机 Tailscale Serve/Funnel 或反代转发；若监听 LAN，在 /etc/fufu/fufu.env 显式设置 APP_HOST=0.0.0.0 并配置防火墙。
+
+[Install]
+WantedBy=multi-user.target

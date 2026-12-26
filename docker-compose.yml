@@ -1,0 +1,46 @@
+# 芙芙 Docker 主机端。复制 .env.example 为 .env 后修改绑定地址/模型地址。
+services:
+  fufu:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: fufu-local-ai-host:0.9.0
+    container_name: fufu-host
+    restart: unless-stopped
+    init: true
+    ports:
+      # 默认只发布在宿主机回环，避免把主机管理后台直接暴露给局域网/公网。
+      # 纯局域网裸机可把 FUFU_BIND_ADDRESS 改成 0.0.0.0，并自行限制防火墙。
+      - "${FUFU_BIND_ADDRESS:-127.0.0.1}:${FUFU_HOST_PORT:-8787}:8787"
+    environment:
+      FUFU_DATA_DIR: /data
+      JINSHAN_DATA_DIR: /data
+      APP_HOST: 0.0.0.0
+      APP_PORT: 8787
+      FUFU_SECRET_PROVIDER: file
+      # 高熵管理密钥保护远程后台；默认发布回环后由宿主机 Tailscale/SSH转发访问。
+      FUFU_ADMIN_ALLOW_REMOTE: "1"
+      FUFU_PUBLIC_URL: "${FUFU_PUBLIC_URL:-}"
+      FUFU_ADMIN_URL: "${FUFU_ADMIN_URL:-http://127.0.0.1:8787}"
+    volumes:
+      - fufu-data:/data
+    # 如需读取宿主机上的模型服务（Linux Docker Engine）：在 Linux 使用 host.docker.internal 需加 host-gateway。
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/api/ping',{signal:AbortSignal.timeout(3000)}).then(r=>{if(!r.ok)process.exit(1);return r.json()}).then(j=>{if(!j.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 25s
+      retries: 4
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  fufu-data:

@@ -15,7 +15,7 @@ import {
   computeDynamicMaxTokens, computeTriggerTokens, splitCompressionCandidates,
   fallbackTrimMessages, generateMemorySummary
 } from './src/memory.mjs';
-import { protectSecret, unprotectSecret, isProtectedSecret } from './src/dpapi.mjs';
+import { protectSecret, unprotectSecret, isProtectedSecret, configureSecretStore } from './src/dpapi.mjs';
 import { readMobileUpdate, syncBundledMobileUpdate, mobileUpdatePaths } from './src/mobile-update.mjs';
 import { createBackup, listBackups, resolveBackupFile, performManagedRestore, inspectBackup, backupBeforeUpgradeIfNeeded, writeVersionMarker } from './src/backup.mjs';
 import { getAssistant, publicAssistants } from './src/assistants.mjs';
@@ -215,8 +215,11 @@ export function createGateway(options = {}) {
   // 正在生成回答的会话（只在电脑端进程内）：HTTP 连接断开不等于任务取消；显式 Stop 才中止上游。
   const activeGenerations = new Map();
   const forcedAdminTrustedOnly = options.adminTrustedOnly === true || env.FUFU_ADMIN_TRUSTED_ONLY === '1';
+  const remoteAdminRequested = options.allowRemoteAdmin === true || env.FUFU_ADMIN_ALLOW_REMOTE === '1';
   let adminTrustedOnly = forcedAdminTrustedOnly;
   const staticGzipCache = new Map();
+  // 必须在任何配置/密钥读写与升级前快照之前初始化：Windows 默认 DPAPI；Linux/Docker 使用主密钥文件 AES-256-GCM。
+  try { configureSecretStore(dataDir, env); } catch (err) { throw new Error(`主机主密钥初始化失败：${err?.message || err}`); }
   // 数据安全优先：旧版本首次被新版本打开时，先做 SQLite 一致性升级前快照，失败则不继续迁移。
   try { backupBeforeUpgradeIfNeeded(dataDir, VERSION, logger); } catch (err) { throw new Error(`升级前自动备份失败，已停止加载以保护原始数据：${err?.message || err}`); }
   const config = new ConfigStore(dataDir, env);
@@ -246,6 +249,8 @@ export function createGateway(options = {}) {
       fs.renameSync(tmpToken, adminTokenFile);
     }
   }
+  // Linux/Docker 无头主机显式启用远程管理后台；仍必须携带高熵独立管理密钥。建议仅发布到主机回环/私有 Tailscale，不把管理页直接暴露公网。
+  const allowRemoteAdmin = remoteAdminRequested && adminToken.length >= 32;
   const store = new Store(dataDir);
   if (store.getSetting('admin_trusted_only') === '1') adminTrustedOnly = true;
   if (adminTrustedOnly) {
@@ -1125,7 +1130,7 @@ export function createGateway(options = {}) {
   }
 
   async function handleAdmin(req, res, url) {
-    if (!isLocalAdminHost(req, boundAdminAddress())) throw new HttpError(403, 'admin_local_only', '电脑端控制台只能在这台电脑上打开。');
+    if (!allowRemoteAdmin && !isLocalAdminHost(req, boundAdminAddress())) throw new HttpError(403, 'admin_local_only', '电脑端控制台只能在这台电脑上打开。');
     if (!hasValidAdminToken(req)) {
       throw new HttpError(401, 'admin_auth_required', '需要电脑端管理密钥。请通过启动器打开控制台，或在锁定页输入 data/admin-token.txt 里的管理密钥。');
     }
@@ -1624,7 +1629,7 @@ export function createGateway(options = {}) {
     if (pathname.startsWith('/api/admin/') || pathname === '/api/admin') return handleAdmin(req, res, url);
     if (pathname.startsWith('/api/')) return handleApi(req, res, url);
     if (pathname === '/admin' || pathname.startsWith('/admin/')) {
-      if (!isLocalAdminHost(req, boundAdminAddress())) throw new HttpError(403, 'admin_local_only', '电脑端控制台只能在这台电脑上打开。');
+    if (!allowRemoteAdmin && !isLocalAdminHost(req, boundAdminAddress())) throw new HttpError(403, 'admin_local_only', '电脑端控制台只能在这台电脑上打开。');
       return serveStatic(req, res, pathname);
     }
     return serveStatic(req, res, pathname);
@@ -1677,7 +1682,7 @@ if (isMain) {
   const env = process.env;
   const host = env.APP_HOST || '127.0.0.1';
   const port = Number(env.APP_PORT || 8787);
-  const dataDir = env.JINSHAN_DATA_DIR || path.join(ROOT, 'data');
+  const dataDir = env.FUFU_DATA_DIR || env.JINSHAN_DATA_DIR || path.join(ROOT, 'data');
   // 图形化恢复：仅桌面启动器托管的网关启用。浏览器确认后先正常关闭 HTTP/DB，再离线恢复，最后以退出码 42
   // 通知 Electron 主进程重新拉起网关并刷新控制台；模型进程不操作。恢复报告写入数据目录，失败时 restoreBackup 自行回滚。
   const gw = createGateway({ env, dataDir, onRestoreRequested: env.FUFU_MANAGED_RESTORE !== '1' ? null : async ({ file, passphrase, report }) => {

@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP = path.resolve(HERE, '..');
 const REPO = path.resolve(DESKTOP, '..');
-const VERSION = '0.8.5';
+const VERSION = '0.9.0';
 const args = Object.fromEntries(process.argv.slice(2).map((a) => { const i = a.indexOf('='); return i < 0 ? [a.replace(/^--/, ''), '1'] : [a.slice(2, i), a.slice(i + 1)]; }));
 const OUT = path.resolve(args.out || path.join(DESKTOP, 'dist', 'win32-x64'));
 const STAGE = path.join(OUT, `Fufu-${VERSION}-win32-x64`);

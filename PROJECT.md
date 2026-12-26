@@ -8,7 +8,7 @@
 |---|---|
 | 产品名称 | **芙芙**（Fufu） |
 | 桌面入口 / 安装包名称 | **芙芙启动器** |
-| 版本 | `v0.8.5` 扩大抽屉滑动起手区（桌面/网关/前端 0.8.5；Android壳 0.3.4/versionCode8；Android 壳 0.2.0/versionCode 3；Windows 未做 Authenticode，APK 用项目自有密钥签名） |
+| 版本 | `v0.9.0` Linux/Docker无头主机端预览（桌面/网关/前端 0.9.0；Android壳仍0.3.4/versionCode8；Android 壳 0.2.0/versionCode 3；Windows 未做 Authenticode，APK 用项目自有密钥签名） |
 | 作者 / 版权人 | GitHub 账号 **JJJJJJJJaz** |
 | 官方仓库 | https://github.com/JJJJJJJJaz/fufu-local-ai |
 | 许可 | GNU AGPL-3.0-or-later + 商业双许可；见 [LICENSE](LICENSE)、[COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)、[CLA.md](CLA.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。v0.1.2 及更早版本保留其原许可 |
@@ -207,3 +207,4 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 - v0.8.3：修复v0.8.2遗漏抽屉设置按钮。public/index.html #drawerSettingsBtn 位于.drawer-links顶部，齿轮行「设置」；app.js点击openSheet('settings')关闭抽屉打开设置。Chrome主回归42项通过（新增实际点击抽屉设置断言），关于仍在设置内。Android壳沿用0.3.2/code6；只需桌面更新0.8.3。
 - v0.8.4：app.js新增installDrawerGestures可信单指触摸：左边缘34CSSpx内向右滑打开、抽屉内向左滑关闭、纵向意图取消不误触；保留三横线按钮。Android MainActivity updateDrawerGestureExclusion在API29+为WebView左侧34dp设置系统手势排除矩形，解决左边缘被系统返回抢占；仍保留系统状态栏、无原生旧顶栏。Chrome主回归44项通过含CDP Input.dispatchTouchEvent真实打开/关闭/纵向不误触。Android0.3.3/code7实际编译签名632351字节 SHA256 7dff82f5903f680f22e5dc2e29dc5e04813884e0d028cc9bd189479ce0294c0d；无真机，ROM手势排除实际效果待验收。
 - v0.8.5：按手感反馈扩大抽屉手势：app.js EDGE_ZONE34→96px；打开阈值dx>=48或dx>=28且v>=.35；关闭dx<=-42或dx<=-24且v>=.4；水平需>=40且横纵比1.05。Android updateDrawerGestureExclusion宽34→96dp仍低于200dp限制。Chrome真实触摸回归44项通过：起点x=90慢滑dx62、~360ms成功打开，纵向误触/关闭/设置正常。Android0.3.4/code8实际编译签名632350字节 SHA256 98915c87f8b6fc92f76e5cbd4fb4f7e7df917b6b16ad0025d78e6034c5f06163；未真机验证手感/ROM排除。
+- v0.9.0 Linux/Docker主机端预览：dpapi.mjs新增configureSecretStore/file provider AES-256-GCM主密钥文件（自动生成0600或FUFU_MASTER_KEY_FILE外部Secret，缺失/错不降级明文）；ConfigStore/server初始化；backup.mjs机器密钥统一受保护（移除non-win明文JSON旧分支），口令备份跨目录恢复测试。bin/fufu-host.mjs CLI version/doctor/admin-url/backup-create/list/inspect/restore --yes，口令仅env；server allowRemoteAdmin/FUFU_ADMIN_ALLOW_REMOTE仍强制高熵管理token（短于32字符拒绝远程）；FUFU_DATA_DIR优先。新增Dockerfile(node22-bookworm-slim非root/卷/healthcheck/SIGTERM)、docker-compose.yml(默认127.0.0.1发布、data卷、降权、extra_hosts)、.dockerignore/.env.example、deploy/systemd/fufu-host.service+env示例、docs/LINUX_DOCKER.md。新增linux-host.test3项、linux-deploy-config1项；总后端+Linux71项通过（修正mobile-update测试硬编码旧版本），Windows dpapi/备份回归通过。真实Chrome主回归44项通过。**本机无Docker/Podman/WSL且非管理员，未实际构建/运行容器、systemd、NAS/ARM/GPU；仅Node在Windows上file provider实测+静态审计，发布主机源码tar非镜像，不称硬件认证/审计。**

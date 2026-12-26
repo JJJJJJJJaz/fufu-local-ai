@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { protectSecret, unprotectSecret } from './dpapi.mjs';
+import { protectSecret, unprotectSecret, configureSecretStore } from './dpapi.mjs';
 
 export const APP_NAME = '芙芙';
 export const APP_ID = 'fufu-local-ai';
-export const VERSION = '0.8.5';
+export const VERSION = '0.9.0';
 export const DEFAULT_LOCAL_MODEL = 'local-model';
 export const DEFAULT_LOCAL_BASE = 'http://127.0.0.1:8080/v1';
 
@@ -73,6 +73,7 @@ export class ConfigStore {
   constructor(dataDir, env = process.env) {
     this.dataDir = dataDir;
     this.env = env;
+    configureSecretStore(dataDir, env);
     this.file = path.join(dataDir, 'config.json');
     fs.mkdirSync(dataDir, { recursive: true });
     this.config = this.#load();
@@ -104,7 +105,7 @@ export class ConfigStore {
               m.apiKey = unprotectSecret(encrypted);
             } catch (err) {
               m.apiKey = '';
-              m.apiKeyError = 'DPAPI 解密失败：请用原 Windows 用户运行，或在控制台重新填写密钥';
+              m.apiKeyError = `密钥解密失败：${err?.message || '请确认主密钥文件/原 Windows 用户可用'}；请在主机控制台重新填写密钥`;
             }
           } else if (typeof raw.apiKey === 'string' && raw.apiKey) {
             // 旧版明文密钥：加载到内存后立刻用 DPAPI 重写磁盘文件，明文不落新文件。
