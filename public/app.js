@@ -1,5 +1,6 @@
 import { renderMarkdown, escapeHtml } from './markdown.js';
 import { mountFirstRunNotice } from '/notice.js';
+import qrcode from '/vendor/qrcode.mjs';
 
 const $ = (id) => document.getElementById(id);
 const LS = {
@@ -10,7 +11,7 @@ const LS = {
   hidden: 'jinshan.hidden.v1',
   settings: 'jinshan.settings.v1'
 };
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 
 const state = {
   token: localStorage.getItem(LS.token) || '',
@@ -40,13 +41,17 @@ const state = {
   activeAssistantId: null,
   historyQuery: '',
   historyArchived: false,
+  totpEnabled: false,
+  totpPending: null,
+  totpRecoveryCodes: [],
+  authTotpNeeded: false,
   nearBottom: true,
   booted: false
 };
 
 const els = {};
 for (const id of [
-  'bootScreen', 'authView', 'authTitle', 'authLead', 'authTabLogin', 'authTabRegister', 'authForm', 'authUsername', 'authPassword', 'authPasswordConfirm', 'authInvite', 'authRegisterFields', 'authDeviceName', 'authError', 'authSubmit',
+  'bootScreen', 'authView', 'authTitle', 'authLead', 'authTabLogin', 'authTabRegister', 'authForm', 'authUsername', 'authPassword', 'authTotpFields', 'authTotpCode', 'authPasswordConfirm', 'authInvite', 'authRegisterFields', 'authDeviceName', 'authError', 'authSubmit',
   'offlineView', 'offlineRetry', 'offlineUnpair',
   'appShell', 'serverName', 'statusPill', 'statusText', 'menuBtn', 'newBtn', 'chat', 'welcome', 'greeting', 'welcomeLead', 'assistantDeck', 'assistantChip', 'jumpLatest', 'suggestions', 'messages',
   'statsStrip', 'statCtx', 'statCache', 'statTotal', 'modelChip', 'modelChipName', 'privacyNote', 'privacyText', 'composerForm', 'input', 'sendBtn',
@@ -55,6 +60,7 @@ for (const id of [
   'ctxRing', 'ctxPercent', 'ctxUsed', 'ctxLimit', 'ctxBarFill', 'ctxHint', 'sTotal', 'sPrompt', 'sCompletion', 'sCache', 'sCacheNote', 'sTtft', 'sSpeed', 'statsSource',
   'settingsAccount', 'settingsRole', 'settingsDevice', 'settingsServer', 'settingsModels', 'settingsStatus', 'refreshModelsBtn', 'clearCacheBtn', 'unpairBtn', 'settingsVersion',
   'changePasswordBtn', 'passwordForm', 'currentPassword', 'newPassword', 'confirmPassword', 'passwordError', 'savePasswordBtn', 'cancelPasswordBtn',
+  'totpPanel', 'totpStatus', 'totpHint', 'totpSetupBtn', 'totpSetupForm', 'totpSetupPassword', 'totpSetupError', 'totpBeginBtn', 'totpEnroll', 'totpQr', 'totpSecret', 'totpCopySecret', 'totpRecoveryCodes', 'totpEnrollForm', 'totpEnrollCode', 'totpEnrollError', 'totpConfirmBtn', 'totpCancelBtn', 'totpEnabledActions', 'totpManageBtn', 'totpManageForm', 'totpManagePassword', 'totpManageCode', 'totpManageError', 'totpRotateBtn', 'totpDisableBtn', 'totpRotatedCodes', 'totpRotatedList', 'totpDismissCodes',
   'toast', 'toastText', 'toastAction', 'aboutBtn', 'aboutSheet', 'aboutVersion', 'aboutVersionDetail', 'memoryStats'
 ]) els[id] = $(id);
 
@@ -114,6 +120,42 @@ function setTheme(choice) {
   state.settings.theme = choice;
   saveSettings();
   applyTheme();
+}
+
+// ============================ TOTP 两步验证 UI（秘密/恢复码只保存在内存，不写 localStorage） ============================
+function renderTotpCodeList(el, codes) {
+  if (!el) return;
+  el.replaceChildren(...codes.map((code) => { const li = document.createElement('li'); li.textContent = code; return li; }));
+}
+function renderTotpPanel() {
+  if (!els.totpEnabledActions) return;
+  const enabled = !!state.totpEnabled;
+  els.totpStatus.textContent = enabled ? '两步验证（TOTP）已启用' : '两步验证（TOTP）未启用';
+  els.totpHint.textContent = enabled ? '新设备登录需要密码 + 验证器动态码或一次性恢复码；当前已登录设备保持登录。' : '启用后，新设备登录除了密码还需验证器动态码或恢复码。';
+  els.totpSetupBtn.hidden = enabled || !!state.totpPending;
+  els.totpSetupForm.hidden = enabled || !!state.totpPending || els.totpSetupForm.hidden;
+  els.totpEnroll.hidden = enabled || !state.totpPending;
+  els.totpEnabledActions.hidden = !enabled;
+  if (state.totpPending) {
+    els.totpSecret.textContent = state.totpPending.secret;
+    if (!state.totpPending.qrReady) {
+      try {
+        const qr = qrcode(0, 'M'); qr.addData(state.totpPending.otpauthUri); qr.make();
+        els.totpQr.src = qr.createDataURL(4, 2); els.totpQr.hidden = false;
+      } catch { els.totpQr.hidden = true; }
+      state.totpPending.qrReady = true;
+    }
+    renderTotpCodeList(els.totpRecoveryCodes, state.totpRecoveryCodes);
+  }
+  const showRotated = enabled && state.totpRecoveryCodes.length > 0;
+  els.totpRotatedCodes.hidden = !showRotated;
+  if (showRotated) renderTotpCodeList(els.totpRotatedList, state.totpRecoveryCodes);
+  if (!showRotated) els.totpRotatedList.replaceChildren();
+}
+function closeTotpPanels() {
+  els.totpSetupForm.hidden = true; els.totpSetupPassword.value = ''; els.totpSetupError.hidden = true;
+  els.totpManageForm.hidden = true; els.totpManagePassword.value = ''; els.totpManageCode.value = ''; els.totpManageError.hidden = true;
+  renderTotpPanel();
 }
 
 // ============================ 基础工具 ============================
@@ -231,6 +273,7 @@ function renderAuthMode() {
   els.authTabLogin.setAttribute('aria-selected', String(!register));
   els.authTabRegister.setAttribute('aria-selected', String(register));
   els.authRegisterFields.hidden = !register;
+  els.authTotpFields.hidden = register || !state.authTotpNeeded;
   els.authTitle.textContent = register ? '用邀请码注册' : '登录芙芙';
   els.authLead.textContent = register
     ? '填写用户名、密码和本机管理员提供的邀请码。注册成功后会登录并绑定这台设备，之后可以同步该账户的全部聊天记录。'
@@ -250,6 +293,8 @@ function showAuthView(message = '', mode = '') {
   if (mode === 'login' || mode === 'register') state.authMode = mode;
   els.authUsername.value = state.account?.username || localStorage.getItem('jinshan.lastUsername') || '';
   els.authPassword.value = '';
+  state.authTotpNeeded = false;
+  els.authTotpCode.value = '';
   els.authPasswordConfirm.value = '';
   els.authDeviceName.value = localStorage.getItem('jinshan.deviceName') || defaultDeviceName();
   els.authSubmit.disabled = false;
@@ -292,12 +337,14 @@ function applyMe(me) {
   state.server = me.server || state.server;
   state.models = Array.isArray(me.models) ? me.models : [];
   state.defaultModelId = me.defaultModelId || defaultModelId();
+  state.totpEnabled = !!me.capabilities?.totpEnabled;
   localStorage.setItem(LS.device, JSON.stringify(state.device));
   if (!state.models.some((m) => m.id === state.selectedModelId)) {
     const active = getActive();
     state.selectedModelId = (active && state.models.some((m) => m.id === active.modelId) && active.modelId) || state.defaultModelId || state.models[0]?.id || null;
   }
   renderChrome();
+  renderTotpPanel();
 }
 function updateConnFromModels() {
   if (state.models.length) setConnection('ready', '模型就绪');
@@ -1387,6 +1434,7 @@ async function submitAuth(event) {
   els.authSubmit.textContent = register ? '正在注册并登录…' : '正在登录并绑定设备…';
   try {
     const body = { username, password, deviceName };
+    if (!register && state.authTotpNeeded) body.totpCode = els.authTotpCode.value.trim();
     if (register) body.inviteCode = els.authInvite.value;
     const data = await api(register ? '/api/auth/register' : '/api/auth/login', { method: 'POST', body });
     const pendingInvite = register ? '' : (els.authInvite.value || '');
@@ -1400,7 +1448,7 @@ async function submitAuth(event) {
     localStorage.setItem(LS.device, JSON.stringify(state.device));
     localStorage.setItem('jinshan.deviceName', deviceName);
     localStorage.setItem('jinshan.lastUsername', data.account?.username || username);
-    els.authPassword.value = ''; els.authPasswordConfirm.value = ''; els.authInvite.value = pendingInvite;
+    els.authPassword.value = ''; els.authTotpCode.value = ''; state.authTotpNeeded = false; els.authPasswordConfirm.value = ''; els.authInvite.value = pendingInvite;
     try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
     setConnection('connecting', '正在同步账户');
     const ok = await refreshHealth({ manual: false });
@@ -1413,6 +1461,7 @@ async function submitAuth(event) {
     await loadConversationsFromServer();
   } catch (err) {
     if (err?.code === 'network') showError('无法连接你的电脑。请确认电脑端已启动，且网络可以访问它。');
+    else if (!register && ['totp_required', 'totp_invalid'].includes(err?.code)) { state.authTotpNeeded = true; renderAuthMode(); showError(err.message || '请输入两步验证码。'); els.authTotpCode.focus(); }
     else showError(err?.message || '登录时出现问题，请稍后再试。');
   } finally {
     state.authBusy = false;
@@ -1440,6 +1489,7 @@ async function retryOffline() {
   }
 }
 function logoutLocal(message = '已退出当前账户登录') {
+  state.totpRecoveryCodes = []; state.totpPending = null; state.totpEnabled = false;
   clearAuthAndCache(true);
   closeDrawer(); closeSheet();
   showAuthView(message, 'login');
@@ -1580,6 +1630,67 @@ function bindEvents() {
     const ok = await refreshHealth({ manual: true });
     if (ok) renderAll();
   });
+  els.totpSetupBtn.addEventListener('click', () => {
+    els.totpSetupForm.hidden = false; els.totpSetupError.hidden = true; renderTotpPanel(); els.totpSetupPassword.focus();
+  });
+  for (const btn of document.querySelectorAll('[data-totp-cancel]')) btn.addEventListener('click', closeTotpPanels);
+  els.totpSetupForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const password = els.totpSetupPassword.value;
+    const fail = (msg) => { els.totpSetupError.hidden = false; els.totpSetupError.textContent = msg; };
+    if (!password) return fail('请输入当前登录密码。');
+    els.totpSetupError.hidden = true; els.totpBeginBtn.disabled = true;
+    try {
+      const data = await api('/api/account/totp/setup', { method: 'POST', body: { currentPassword: password } });
+      els.totpSetupPassword.value = '';
+      state.totpPending = { secret: data.secret, otpauthUri: data.otpauthUri, qrReady: false };
+      state.totpRecoveryCodes = data.recoveryCodes || [];
+      els.totpSetupForm.hidden = true; els.totpEnrollCode.value = ''; els.totpEnrollError.hidden = true; renderTotpPanel(); els.totpEnrollCode.focus();
+    } catch (err) {
+      if (['auth_failed', 'auth_required'].includes(err?.code)) { authLost(); return; }
+      fail(err?.message || '获取验证器密钥失败');
+    } finally { els.totpBeginBtn.disabled = false; }
+  });
+  els.totpEnrollForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const code = els.totpEnrollCode.value.replace(/\s+/g, '');
+    const fail = (msg) => { els.totpEnrollError.hidden = false; els.totpEnrollError.textContent = msg; };
+    if (!/^\d{6}$/.test(code)) return fail('请输入验证器当前的 6 位数字验证码。');
+    els.totpEnrollError.hidden = true; els.totpConfirmBtn.disabled = true;
+    try {
+      const data = await api('/api/account/totp/enable', { method: 'POST', body: { code } });
+      state.totpEnabled = data.enabled === true; state.totpPending = null; els.totpEnrollCode.value = ''; renderTotpPanel(); showToast('两步验证已启用，请妥善保存恢复码', { duration: 3600 });
+    } catch (err) { fail(err?.message || '启用两步验证失败'); }
+    finally { els.totpConfirmBtn.disabled = false; }
+  });
+  els.totpCancelBtn.addEventListener('click', () => { state.totpPending = null; state.totpRecoveryCodes = []; els.totpEnrollCode.value = ''; els.totpEnrollError.hidden = true; renderTotpPanel(); });
+  els.totpCopySecret.addEventListener('click', async () => { if (!els.totpSecret.textContent) return; showToast(await copyText(els.totpSecret.textContent) ? '验证器密钥已复制，请勿发送给他人' : '复制失败，请手动选择密钥'); });
+  els.totpDismissCodes.addEventListener('click', () => { state.totpRecoveryCodes = []; renderTotpPanel(); });
+  els.totpManageBtn.addEventListener('click', () => { els.totpManageForm.hidden = !els.totpManageForm.hidden; els.totpManageError.hidden = true; if (!els.totpManageForm.hidden) els.totpManagePassword.focus(); });
+  els.totpDisableBtn.addEventListener('click', async () => {
+    const password = els.totpManagePassword.value; const code = els.totpManageCode.value.trim();
+    const fail = (msg) => { els.totpManageError.hidden = false; els.totpManageError.textContent = msg; };
+    if (!password || !code) return fail('请输入当前登录密码以及验证器验证码或恢复码。');
+    if (!window.confirm('关闭后，新设备登录只需密码。确定验证并关闭两步验证吗？')) return;
+    els.totpManageError.hidden = true; els.totpDisableBtn.disabled = true;
+    try {
+      const data = await api('/api/account/totp/disable', { method: 'POST', body: { currentPassword: password, code } });
+      state.totpEnabled = data.enabled === true; state.totpRecoveryCodes = []; els.totpManagePassword.value = ''; els.totpManageCode.value = ''; els.totpManageForm.hidden = true; renderTotpPanel(); showToast('两步验证已关闭');
+    } catch (err) { fail(err?.message || '关闭两步验证失败'); }
+    finally { els.totpDisableBtn.disabled = false; }
+  });
+  els.totpRotateBtn.addEventListener('click', async () => {
+    const password = els.totpManagePassword.value; const code = els.totpManageCode.value.trim();
+    const fail = (msg) => { els.totpManageError.hidden = false; els.totpManageError.textContent = msg; };
+    if (!password || !code) return fail('请输入当前登录密码以及验证器验证码或恢复码。');
+    els.totpManageError.hidden = true; els.totpRotateBtn.disabled = true;
+    try {
+      const data = await api('/api/account/totp/recovery-codes', { method: 'POST', body: { currentPassword: password, code } });
+      state.totpRecoveryCodes = data.recoveryCodes || []; els.totpManagePassword.value = ''; els.totpManageCode.value = ''; els.totpManageForm.hidden = true; renderTotpPanel(); showToast('恢复码已重新生成，旧恢复码全部失效', { duration: 3600 });
+    } catch (err) { fail(err?.message || '重新生成恢复码失败'); }
+    finally { els.totpRotateBtn.disabled = false; }
+  });
+  els.totpManageForm.addEventListener('submit', (e) => { e.preventDefault(); els.totpRotateBtn.click(); });
   els.changePasswordBtn.addEventListener('click', () => {
     els.passwordForm.hidden = !els.passwordForm.hidden;
     if (!els.passwordForm.hidden) els.currentPassword.focus();

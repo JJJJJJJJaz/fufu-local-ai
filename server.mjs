@@ -17,6 +17,7 @@ import { protectSecret, unprotectSecret, isProtectedSecret } from './src/dpapi.m
 import { readMobileUpdate, syncBundledMobileUpdate, mobileUpdatePaths } from './src/mobile-update.mjs';
 import { createBackup, listBackups, resolveBackupFile, backupBeforeUpgradeIfNeeded, writeVersionMarker } from './src/backup.mjs';
 import { getAssistant, publicAssistants } from './src/assistants.mjs';
+import { generateTotpSecret, otpauthUri, verifyTotp, generateRecoveryCodes, hashRecoveryCodes, verifyRecoveryCode } from './src/totp.mjs';
 import {
   normalizeUsername, validatePassword, hashPassword, verifyPassword, DEFAULT_ADMIN_INITIAL_PASSWORD,
   generateInviteCode, normalizeInviteCode, formatInviteCode, publicAccount
@@ -242,6 +243,7 @@ export function createGateway(options = {}) {
   const machineId = crypto.createHash('sha256').update(`jinshan-machine-v1|${machineMaterial}`).digest('hex').slice(0, 32);
   const authAttempts = new Map();
   const authSourceAttempts = new Map();
+  const totpAttempts = new Map();
   const registerAttempts = new Map();
   const logError = (...args) => { if (typeof logger.error === 'function') logger.error(...args); };
   const getTailscale = options.disableTailscale || env.JINSHAN_DISABLE_TAILSCALE === '1'
@@ -307,6 +309,25 @@ export function createGateway(options = {}) {
     entry.count += 1;
     if (map.size > 2000) for (const [k, v] of map) if (now > v.resetAt) map.delete(k);
     if (entry.count > limit) throw new HttpError(429, 'auth_rate_limited', '尝试次数过多，请稍后再试。');
+  }
+
+  /** 校验 TOTP 或一次性恢复码；成功后推进 counter/消耗恢复码防重放。秘密仅以 DPAPI 密文落盘。 */
+  function verifySecondFactor(account, input, { consume = true, now = Date.now() } = {}) {
+    const code = String(input ?? '').trim();
+    if (/^\d{6}$/.test(code.replace(/\s+/g, ''))) {
+      let secret;
+      try { secret = unprotectSecret(account.totp_secret_enc); } catch { return { ok: false }; }
+      const result = verifyTotp(secret, code, { now, lastCounter: Number(account.totp_last_counter ?? -1) });
+      if (!result.ok) return { ok: false };
+      if (consume) store.setTotpCounter(account.id, result.counter, now);
+      return { ok: true, method: 'totp', counter: result.counter };
+    }
+    let hashes = [];
+    try { hashes = JSON.parse(account.totp_recovery_json || '[]'); } catch { return { ok: false }; }
+    const result = verifyRecoveryCode(code, hashes);
+    if (!result.ok) return { ok: false };
+    if (consume) store.setTotpRecoveryHashes(account.id, result.remaining, now);
+    return { ok: true, method: 'recovery', remaining: result.remaining.length };
   }
 
   function publicInvitation(row, now = Date.now()) {
@@ -449,6 +470,14 @@ export function createGateway(options = {}) {
       try { account = rawUsername ? store.getAccountByUsernameNorm(normalizeUsername(body.username).usernameNorm) : null; } catch { account = null; }
       const ok = !!account && !account.disabled_at && verifyPassword(String(body.password ?? ''), account.password_hash);
       if (!ok) throw new HttpError(401, 'invalid_credentials', '用户名或密码错误。');
+      if (account.totp_enabled_at) {
+        const supplied = String(body.totpCode ?? '').trim();
+        if (!supplied) throw new HttpError(401, 'totp_required', '该账户已启用两步验证，请输入验证器 6 位验证码或恢复码。');
+        if (!verifySecondFactor(account, supplied).ok) {
+          store.addEvent({ deviceId: null, type: 'account.totp_login_failed', level: 'warn', message: `账户「${account.username}」的两步验证未通过`, data: { accountId: account.id } });
+          throw new HttpError(401, 'totp_invalid', '两步验证码不正确、已过期或已使用；也可输入一次性恢复码。');
+        }
+      }
       const now = Date.now();
       const deviceId = randomId('dev', 6);
       const deviceName = cleanText(body.deviceName, 40) || '网页设备';
@@ -476,8 +505,66 @@ export function createGateway(options = {}) {
         server: { id: APP_ID, name: config.serverName, version: VERSION },
         models: config.toPublicList(),
         defaultModelId: config.getEnabledModel()?.id || null,
-        capabilities: { canCreateInvitations: session.account.role === 'admin' }
+        capabilities: { canCreateInvitations: session.account.role === 'admin', totpEnabled: !!store.getAccount(session.account.id)?.totp_enabled_at }
       });
+    }
+
+    if (pathname === '/api/account/totp' && method === 'GET') {
+      const session = authSession(req);
+      const account = store.getAccount(session.account.id);
+      let remaining = 0; try { remaining = JSON.parse(account?.totp_recovery_json || '[]').length; } catch { /* ignore */ }
+      return sendJson(res, 200, { enabled: !!account?.totp_enabled_at, recoveryCodesRemaining: account?.totp_enabled_at ? remaining : 0, pending: !account?.totp_enabled_at && !!account?.totp_secret_enc });
+    }
+
+    if (pathname === '/api/account/totp/setup' && method === 'POST') {
+      const session = authSession(req); const account = store.getAccount(session.account.id);
+      hitLimit(totpAttempts, `totp:${account.id}`, 10, 5 * 60_000);
+      const body = await readJson(req, 8192);
+      if (!account || !verifyPassword(String(body.currentPassword ?? ''), account.password_hash)) throw new HttpError(400, 'current_password_invalid', '当前密码不正确。');
+      if (account.totp_enabled_at) throw new HttpError(409, 'totp_already_enabled', '该账户已经启用两步验证；如需更换设备请先验证并关闭，再重新绑定。');
+      let secret, recoveryCodes, secretEnc;
+      try { secret = generateTotpSecret(); secretEnc = protectSecret(secret); } catch (err) { throw new HttpError(500, 'totp_protect_failed', `无法安全保护两步验证密钥：${err?.message || err}`); }
+      recoveryCodes = generateRecoveryCodes(10);
+      store.setTotpPending(account.id, { secretEnc, recoveryHashes: hashRecoveryCodes(recoveryCodes), now: Date.now() });
+      return sendJson(res, 200, { ok: true, enabled: false, secret, otpauthUri: otpauthUri({ secret, username: account.username, issuer: 'Fufu' }), recoveryCodes, expiresInSeconds: 600 });
+    }
+
+    if (pathname === '/api/account/totp/enable' && method === 'POST') {
+      const session = authSession(req); const account = store.getAccount(session.account.id);
+      hitLimit(totpAttempts, `totp:${account.id}`, 10, 5 * 60_000);
+      const body = await readJson(req, 8192);
+      if (account.totp_enabled_at) throw new HttpError(409, 'totp_already_enabled', '两步验证已经启用。');
+      if (!account.totp_secret_enc) throw new HttpError(400, 'totp_setup_required', '请先获取验证器密钥并添加到验证器 App。');
+      if (Date.now() - Number(account.updated_at || 0) > 10 * 60_000) { store.disableTotp(account.id, Date.now()); throw new HttpError(400, 'totp_setup_expired', '绑定请求已超过 10 分钟，请重新获取验证器密钥。'); }
+      const result = verifySecondFactor(account, body.code, { consume: false });
+      if (!result.ok) throw new HttpError(400, 'totp_code_invalid', '验证码不正确或已过期，请检查验证器时间同步后重试。');
+      const now = Date.now(); store.enableTotp(account.id, { counter: result.counter, now });
+      store.addEvent({ deviceId: session.device.id, type: 'account.totp_enabled', level: 'info', message: `账户「${account.username}」启用了 TOTP 两步验证`, data: { accountId: account.id } });
+      return sendJson(res, 200, { ok: true, enabled: true, account: publicAccount(store.getAccount(account.id)) });
+    }
+
+    if (pathname === '/api/account/totp/disable' && method === 'POST') {
+      const session = authSession(req); const account = store.getAccount(session.account.id);
+      hitLimit(totpAttempts, `totp:${account.id}`, 10, 5 * 60_000);
+      const body = await readJson(req, 8192);
+      if (!account?.totp_enabled_at) throw new HttpError(400, 'totp_not_enabled', '该账户当前没有启用两步验证。');
+      if (!verifyPassword(String(body.currentPassword ?? ''), account.password_hash)) throw new HttpError(400, 'current_password_invalid', '当前密码不正确。');
+      if (!verifySecondFactor(account, body.code).ok) throw new HttpError(400, 'totp_code_invalid', '验证码或恢复码不正确、已过期或已使用，未关闭两步验证。');
+      store.disableTotp(account.id, Date.now());
+      store.addEvent({ deviceId: session.device.id, type: 'account.totp_disabled', level: 'warn', message: `账户「${account.username}」验证当前密码与两步验证后关闭了 TOTP`, data: { accountId: account.id } });
+      return sendJson(res, 200, { ok: true, enabled: false, account: publicAccount(store.getAccount(account.id)) });
+    }
+
+    if (pathname === '/api/account/totp/recovery-codes' && method === 'POST') {
+      const session = authSession(req); const account = store.getAccount(session.account.id);
+      hitLimit(totpAttempts, `totp:${account.id}`, 10, 5 * 60_000);
+      const body = await readJson(req, 8192);
+      if (!account?.totp_enabled_at) throw new HttpError(400, 'totp_not_enabled', '请先启用两步验证。');
+      if (!verifyPassword(String(body.currentPassword ?? ''), account.password_hash)) throw new HttpError(400, 'current_password_invalid', '当前密码不正确。');
+      if (!verifySecondFactor(account, body.code).ok) throw new HttpError(400, 'totp_code_invalid', '验证码或恢复码不正确、已过期或已使用，未更新恢复码。');
+      const recoveryCodes = generateRecoveryCodes(10); store.setTotpRecoveryHashes(account.id, hashRecoveryCodes(recoveryCodes), Date.now());
+      store.addEvent({ deviceId: session.device.id, type: 'account.totp_recovery_rotated', level: 'warn', message: `账户「${account.username}」重新生成了 TOTP 恢复码，旧恢复码立即失效`, data: { accountId: account.id } });
+      return sendJson(res, 200, { ok: true, recoveryCodes });
     }
 
     if (pathname === '/api/assistants' && method === 'GET') {
@@ -1044,11 +1131,13 @@ export function createGateway(options = {}) {
         if (passwordHash) {
           store.updateAccountPassword(existing.id, passwordHash, now);
           revokedSessions = store.revokeDevicesForAccount(existing.id, now);
+          // 电脑端持有独立管理密钥，重置登录密码同时清除 TOTP，避免旧验证器失联导致账户永久无法登录。
+          if (existing.totp_enabled_at || existing.totp_secret_enc) store.disableTotp(existing.id, now);
         }
         store.db.exec('COMMIT');
         const updated = store.getAccount(existing.id);
         store.addEvent({ type: 'account.updated', level: 'warn', message: `电脑端修改了账户「${existing.username}」${username && username !== existing.username ? ' → 「' + username + '」' : ''}${role && role !== existing.role ? '，角色：' + role : ''}${passwordHash ? '，并重置了登录密码' : ''}`, data: { accountId: existing.id, usernameChanged: !!username && username !== existing.username, role: updated.role, passwordReset: !!passwordHash, revokedSessions } });
-        return sendJson(res, 200, { account: publicAccount(updated), passwordReset: !!passwordHash, revokedSessions });
+        return sendJson(res, 200, { account: publicAccount(updated), passwordReset: !!passwordHash, revokedSessions, totpReset: !!passwordHash && !!(existing.totp_enabled_at || existing.totp_secret_enc) });
       } catch (err) {
         try { store.db.exec('ROLLBACK'); } catch { /* ignore */ }
         throw err;

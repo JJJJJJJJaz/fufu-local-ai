@@ -46,6 +46,10 @@
         <input id="authUsername" name="username" type="text" maxlength="24" autocapitalize="none" autocomplete="username" spellcheck="false" placeholder="输入用户名">
         <label for="authPassword">密码</label>
         <input id="authPassword" name="password" type="password" maxlength="72" autocomplete="current-password" placeholder="输入登录密码">
+        <div id="authTotpFields" class="auth-totp-fields" hidden>
+          <label for="authTotpCode">两步验证码 <em>验证器 6 位数字，或一次性恢复码</em></label>
+          <input id="authTotpCode" name="totpCode" type="text" inputmode="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="32" placeholder="123456 或 XXXX-XXXX-XXXX">
+        </div>
         <div id="authRegisterFields" class="auth-register-fields" hidden>
           <label for="authPasswordConfirm">确认密码</label>
           <input id="authPasswordConfirm" name="passwordConfirm" type="password" maxlength="72" autocomplete="new-password" placeholder="再次输入密码（至少 8 位）">
@@ -335,6 +339,37 @@
         <p id="passwordError" class="form-error" hidden></p>
         <div class="settings-actions"><button id="savePasswordBtn" class="secondary-button" type="submit">保存新密码</button><button id="cancelPasswordBtn" class="text-button" type="button">取消</button></div>
       </form>
+      <div id="totpPanel" class="totp-panel">
+        <div class="totp-status-row"><div><strong id="totpStatus">两步验证（TOTP）未启用</strong><small id="totpHint">启用后，新设备登录除了密码还需验证器动态码或恢复码。</small></div><button id="totpSetupBtn" class="secondary-button" type="button">启用两步验证</button></div>
+        <form id="totpSetupForm" class="password-form totp-form" autocomplete="off" hidden>
+          <p class="totp-lead">先确认当前登录密码，再获取离线生成的验证器密钥。密钥只显示一次，不会通过明文接口再次下发。</p>
+          <label for="totpSetupPassword">当前登录密码</label><input id="totpSetupPassword" type="password" maxlength="72" autocomplete="current-password">
+          <p id="totpSetupError" class="form-error" role="alert" hidden></p>
+          <div class="settings-actions"><button id="totpBeginBtn" class="secondary-button" type="submit">获取验证器密钥</button><button class="text-button" type="button" data-totp-cancel>取消</button></div>
+        </form>
+        <div id="totpEnroll" class="totp-enroll" hidden>
+          <p class="totp-lead"><strong>第一步：添加到验证器</strong><br>用身份验证器扫描二维码，或手动输入下面的密钥（SHA1 · 6 位 · 30 秒）。验证器时间需要与手机系统时间同步。</p>
+          <div class="totp-qr-wrap"><img id="totpQr" alt="TOTP 绑定二维码" hidden><div><span>手动密钥</span><code id="totpSecret" class="totp-secret"></code><button id="totpCopySecret" class="text-button" type="button">复制密钥</button></div></div>
+          <p class="totp-warning"><strong>立即保存恢复码：</strong>以下 10 个恢复码只显示这一次，每个只能用于登录/验证一次；丢失验证器且没有恢复码将无法登录，电脑端管理员重置密码会清除该账户的两步验证。</p>
+          <ul id="totpRecoveryCodes" class="totp-codes" aria-label="一次性恢复码"></ul>
+          <form id="totpEnrollForm" class="totp-enroll-form" autocomplete="off">
+            <label for="totpEnrollCode">第二步：输入验证器当前 6 位验证码确认绑定</label><input id="totpEnrollCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" pattern="[0-9]{6}" placeholder="123456">
+            <p id="totpEnrollError" class="form-error" role="alert" hidden></p>
+            <div class="settings-actions"><button id="totpConfirmBtn" class="secondary-button" type="submit">确认启用两步验证</button><button id="totpCancelBtn" class="text-button" type="button">取消绑定</button></div>
+          </form>
+        </div>
+        <div id="totpEnabledActions" class="totp-enabled-actions" hidden>
+          <p class="settings-note">两步验证已启用。关闭或重新生成恢复码都需要当前密码和有效的验证码/恢复码；旧恢复码在重新生成后立即失效。</p>
+          <button id="totpManageBtn" class="secondary-button" type="button">关闭两步验证或重置恢复码</button>
+          <form id="totpManageForm" class="password-form totp-form" autocomplete="off" hidden>
+            <label for="totpManagePassword">当前登录密码</label><input id="totpManagePassword" type="password" maxlength="72" autocomplete="current-password">
+            <label for="totpManageCode">当前验证器验证码或恢复码</label><input id="totpManageCode" type="text" maxlength="32" autocomplete="one-time-code" autocapitalize="characters">
+            <p id="totpManageError" class="form-error" role="alert" hidden></p>
+            <div class="settings-actions"><button id="totpRotateBtn" class="secondary-button" type="button">重新生成恢复码</button><button id="totpDisableBtn" class="danger-button" type="button">关闭两步验证</button><button class="text-button" type="button" data-totp-cancel>取消</button></div>
+          </form>
+          <div id="totpRotatedCodes" class="totp-rotated" hidden><p class="totp-warning"><strong>新的恢复码只显示这一次：</strong>旧恢复码已全部失效，请离线妥善保存。</p><ul id="totpRotatedList" class="totp-codes" aria-label="新的恢复码"></ul><button id="totpDismissCodes" class="text-button" type="button">我已保存，隐藏恢复码</button></div>
+        </div>
+      </div>
     </div>
     <div class="settings-group">
       <h3>本机缓存</h3>
@@ -345,7 +380,7 @@
       </div>
       <button id="unpairBtn" class="danger-button" type="button">退出当前账户</button>
     </div>
-<p class="settings-version">芙芙 · 本地 AI 随身版 <span id="settingsVersion">v0.4.0</span></p>
+<p class="settings-version">芙芙 · 本地 AI 随身版 <span id="settingsVersion">v0.5.0</span></p>
   </section>
 
   <!-- 底部弹出层：管理员邀请码 -->
@@ -400,13 +435,13 @@
         <svg viewBox="0 0 64 64"><circle cx="39" cy="22" r="11"/><path d="M7 51 25 25l11 16 7-9 14 19Z"/></svg>
       </span>
       <div class="about-hero-copy">
-<div class="about-name">芙芙 <span id="aboutVersion" class="about-version">v0.4.0</span></div>
+<div class="about-name">芙芙 <span id="aboutVersion" class="about-version">v0.5.0</span></div>
         <p>把电脑上的本地 AI，装进口袋。</p>
       </div>
     </div>
     <p class="about-lead">芙芙是一套私人 AI 的网页聊天入口：手机浏览器只负责显示与输入，账户、设备归属、模型推理、密钥和完整对话记录都留在你自己的电脑上。</p>
     <div class="about-facts">
-<div class="about-fact"><span class="about-fact-label">当前版本</span><strong id="aboutVersionDetail">0.4.0</strong></div>
+<div class="about-fact"><span class="about-fact-label">当前版本</span><strong id="aboutVersionDetail">0.5.0</strong></div>
       <div class="about-fact"><span class="about-fact-label">运行方式</span><strong>电脑本机网关 + Tailscale Funnel</strong></div>
       <div class="about-fact"><span class="about-fact-label">手机端形态</span><strong>浏览器网页 · PWA 安装可选</strong></div>
     </div>

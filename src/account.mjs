@@ -80,6 +80,7 @@ export function publicAccount(row) {
     createdAt: row.created_at,
     updatedAt: row.updated_at || row.created_at,
     lastLoginAt: row.last_login_at || null,
+    totpEnabled: !!row.totp_enabled_at,
     disabledAt: row.disabled_at || null
   };
 }

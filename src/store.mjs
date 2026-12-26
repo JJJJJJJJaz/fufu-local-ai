@@ -141,6 +141,11 @@ export class Store {
       this.db.prepare('UPDATE devices SET account_id = ? WHERE account_id IS NULL').run(defaultAdmin.id);
       this.db.prepare('UPDATE conversations SET account_id = ? WHERE account_id IS NULL').run(defaultAdmin.id);
     }
+    // v0.5 TOTP 两步验证：秘密仅存 DPAPI 密文，恢复码仅存 SHA-256；旧库无损补列。
+    const accountSecurityCols = new Set(this.db.prepare('PRAGMA table_info(accounts)').all().map((c) => c.name));
+    for (const [name, type] of [['totp_secret_enc', "TEXT NOT NULL DEFAULT ''"], ['totp_recovery_json', "TEXT NOT NULL DEFAULT '[]'"], ['totp_enabled_at', 'INTEGER'], ['totp_last_counter', 'INTEGER NOT NULL DEFAULT -1']]) {
+      if (!accountSecurityCols.has(name)) this.db.exec(`ALTER TABLE accounts ADD COLUMN ${name} ${type}`);
+    }
     // v0.3 前端会话管理：置顶、归档与助手预设。旧数据库无损补列。
     const managedConvCols = new Set(this.db.prepare('PRAGMA table_info(conversations)').all().map((c) => c.name));
     for (const [name, type] of [['pinned_at', 'INTEGER'], ['archived_at', 'INTEGER'], ['assistant_id', "TEXT NOT NULL DEFAULT ''"]]) {
@@ -244,6 +249,28 @@ export class Store {
   updateAccountPassword(id, passwordHash, now) {
     const result = this.db.prepare('UPDATE accounts SET password_hash = ?, password_changed_at = ?, updated_at = ? WHERE id = ?').run(passwordHash, now, now, id);
     return result.changes > 0;
+  }
+
+  setTotpPending(id, { secretEnc, recoveryHashes, now }) {
+    this.db.prepare("UPDATE accounts SET totp_secret_enc = ?, totp_recovery_json = ?, totp_enabled_at = NULL, totp_last_counter = -1, updated_at = ? WHERE id = ?").run(secretEnc, JSON.stringify(recoveryHashes), now, id);
+    return this.getAccount(id);
+  }
+
+  enableTotp(id, { counter, now }) {
+    const r = this.db.prepare('UPDATE accounts SET totp_enabled_at = ?, totp_last_counter = ?, updated_at = ? WHERE id = ? AND totp_secret_enc <> ?').run(now, counter, now, id, '');
+    return r.changes > 0;
+  }
+
+  setTotpCounter(id, counter, now = Date.now()) {
+    this.db.prepare('UPDATE accounts SET totp_last_counter = ?, updated_at = ? WHERE id = ?').run(counter, now, id);
+  }
+
+  setTotpRecoveryHashes(id, recoveryHashes, now = Date.now()) {
+    this.db.prepare('UPDATE accounts SET totp_recovery_json = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(recoveryHashes), now, id);
+  }
+
+  disableTotp(id, now = Date.now()) {
+    this.db.prepare("UPDATE accounts SET totp_secret_enc = '', totp_recovery_json = '[]', totp_enabled_at = NULL, totp_last_counter = -1, updated_at = ? WHERE id = ?").run(now, id);
   }
 
   updateAccountProfile(id, { username, usernameNorm, role, now }) {

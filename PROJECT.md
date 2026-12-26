@@ -8,7 +8,7 @@
 |---|---|
 | 产品名称 | **芙芙**（Fufu） |
 | 桌面入口 / 安装包名称 | **芙芙启动器** |
-| 版本 | `v0.4.0` 安全可信补丁（桌面/网关/前端 0.4.0；Android 壳 0.2.0/versionCode 3；Windows 未做 Authenticode，APK 用项目自有密钥签名） |
+| 版本 | `v0.5.0` TOTP 两步验证（桌面/网关/前端 0.5.0；Android 壳 0.2.0/versionCode 3；Windows 未做 Authenticode，APK 用项目自有密钥签名） |
 | 作者 / 版权人 | GitHub 账号 **JJJJJJJJaz** |
 | 官方仓库 | https://github.com/JJJJJJJJaz/fufu-local-ai |
 | 许可 | GNU AGPL-3.0-or-later + 商业双许可；见 [LICENSE](LICENSE)、[COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)、[CLA.md](CLA.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。v0.1.2 及更早版本保留其原许可 |
@@ -193,6 +193,7 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 
 ---
 
-最后更新：2026-12-26 · 芙芙 `v0.4.0`（安全可信补丁：Funnel 门槛、双维度限速、安全回归、备份默认加密认证） · Copyright © 2026 JJJJJJJJaz.
+最后更新：2026-12-26 · 芙芙 `v0.5.0`（TOTP 两步验证第二批安全加固；前一版 v0.4.0 已加固 Funnel 门槛、双维度限速、安全回归与备份加密认证） · Copyright © 2026 JJJJJJJJaz.
 
 - v0.4.0 安全可信补丁（普通功能冻结）：Funnel enable 服务端增加默认管理员公开初始密码硬门槛（403 default_admin_password_required）与显式高风险确认；控制台禁用/确认。登录限速拆为账号桶（规范化用户名）与真实 TCP 来源桶，不读取 XFF。新增 tests/security.test.mjs 4项（Markdown XSS/CSP与管理API鉴权/Funnel门槛/限速）；src/backup.mjs 升级 schema2，默认 AES-256-GCM 全归档加密认证，本机随机256位密钥 DPAPI CurrentUser 保护（data/backup-key.dpapi，不进归档），口令模式 scrypt(N=32768,r=8,p=1,SHA-256)+随机salt，跨机恢复；GCM 对头/模式AAD与密文/tag认证；控制台一次性口令输入不保存；新增 tests/backup-encryption.test.mjs 2项覆盖篡改、截断、错口令、跨目录、pre-restore与失败不改目标数据。旧明文v1读取兼容，新备份绝不回退明文。后端合计53项、三套真实浏览器共50项。新增 SECURITY.md、docs/THREAT_MODEL.md、docs/SUPPORT_MATRIX.md，清理 README/PROJECT 过时版本与“不包含备份”旧说法。仍未在本版：TOTP、SQLite 字段级加密、GUI 在线恢复（仍需退出后离线CLI）、Windows代码签名/可信自动更新；不宣称已有第三方审计或法律认证。
+- v0.5.0 TOTP 两步验证（安全冻结继续）：新增 `src/totp.mjs`（RFC4226/6238 HMAC-SHA1 6位/30s，±1窗，counter防重放；随机160位密钥；10个12字符恢复码只存域分隔SHA-256）；账户表无损补 `totp_secret_enc/totp_recovery_json/totp_enabled_at/totp_last_counter`；密钥只存DPAPI(CurrentUser)密文。新增 `/api/account/totp` GET 与 `setup/enable/disable/recovery-codes` POST，全部要求当前有效登录会话；setup/enable/disable/rotate要求当前密码或已认证绑定码。登录在正确密码后检查TOTP，缺失返回401 totp_required（不签发令牌），错误/重放返回totp_invalid并继续消耗账号+真实来源限速桶。恢复码一次性消耗、不区分大小写/分隔；维护轮换后旧码全部失效。电脑端管理员重置密码撤销旧会话并清除TOTP作为恢复通道；原有手机/管理员测试兼容。前端 app.js 增加离线二维码（vendor qrcode-generator）、手动密钥复制、一次性恢复码只留内存、退出清空、登录两步挑战、启用/关闭/轮换UI；新增 `tests/totp.test.mjs` 2项、`tests/totp-browser.mjs` 4项并接入CI。后端合计55项、浏览器54项全通过；SECURITY/THREAT_MODEL/SUPPORT_MATRIX/README已同步为v0.5.0。重要剩余边界：旧版二进制降级不会执行TOTP验证，启用后请留v0.5.0或先在电脑控制台重置密码清除；Funnel不强制要求TOTP；尚无GUI在线恢复、SQLite字段加密、Windows签名/可信自动更新、第三方审计。
