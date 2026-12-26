@@ -9,7 +9,7 @@ function parseJson(value) {
   try { return JSON.parse(value); } catch { return null; }
 }
 
-export const SUPPORTED_SCHEMA_VERSION = 4;
+export const SUPPORTED_SCHEMA_VERSION = 5;
 export class Store {
   constructor(dataDir, options = {}) {
     fs.mkdirSync(dataDir, { recursive: true });
@@ -43,9 +43,13 @@ export class Store {
       CREATE TABLE IF NOT EXISTS usage_daily (account_id TEXT NOT NULL, day TEXT NOT NULL, tokens INTEGER NOT NULL DEFAULT 0, reserved INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, estimated_tokens INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account_id, day));
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (3, strftime('%s','now') * 1000);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (4, strftime('%s','now') * 1000);
-      PRAGMA user_version = 4;`);
+      INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (5, strftime('%s','now') * 1000);
+      PRAGMA user_version = 5;`);
     // v0.12 本地工作树 schema3 已存在 usage_daily；补充“估算用量”列，不丢已有账本。
     if (!this.db.prepare('PRAGMA table_info(usage_daily)').all().some((c) => c.name === 'estimated_tokens')) this.db.exec('ALTER TABLE usage_daily ADD COLUMN estimated_tokens INTEGER NOT NULL DEFAULT 0');
+    const jobCols = new Set(this.db.prepare('PRAGMA table_info(generation_jobs)').all().map((c) => c.name));
+    if (!jobCols.has('owner_instance_id')) this.db.exec('ALTER TABLE generation_jobs ADD COLUMN owner_instance_id TEXT');
+    if (!jobCols.has('lease_until')) this.db.exec('ALTER TABLE generation_jobs ADD COLUMN lease_until INTEGER');
     // v0.8 管理员可信设备：仅存公钥与一次性挑战，绝无私钥/生物识别数据。设备删除随账户级联。
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS admin_trusted_credentials (
@@ -290,8 +294,8 @@ export class Store {
   releaseStaleUsageReservations(now = Date.now()) { return Number(this.db.prepare('UPDATE usage_daily SET reserved = 0, updated_at = ? WHERE reserved <> 0').run(now).changes || 0); }
   close() { try { this.checkpoint(); } catch { /* ignore */ } this.db.close(); }
 
-  startGenerationJob({ id, conversationId, accountId, modelId, now }) {
-    try { this.db.prepare("INSERT INTO generation_jobs(id,conversation_id,account_id,model_id,status,created_at,updated_at) VALUES (?,?,?,?, 'running', ?, ?)").run(id, conversationId, accountId, modelId, now, now); return true; }
+  startGenerationJob({ id, conversationId, accountId, modelId, now, ownerId = null, leaseUntil = null }) {
+    try { this.db.prepare("INSERT INTO generation_jobs(id,conversation_id,account_id,model_id,status,created_at,updated_at,owner_instance_id,lease_until) VALUES (?,?,?,?, 'running', ?, ?, ?, ?)").run(id, conversationId, accountId, modelId, now, now, ownerId, leaseUntil); return true; }
     catch (err) { if (/UNIQUE|constraint/i.test(String(err?.message || err))) return false; throw err; }
   }
   updateGenerationJob(id, { content, reasoning, now = Date.now() }) {
@@ -302,6 +306,9 @@ export class Store {
     this.db.prepare('INSERT INTO generation_chunks(job_id, kind, delta_text, created_at) VALUES (?, ?, ?, ?)').run(jobId, kind, text, now);
     this.db.prepare('UPDATE generation_jobs SET updated_at = ? WHERE id = ?').run(now, jobId); return true;
   }
+  /** 独立于正文输出的租约续期：即使上游长时间思考无 chunk，活着的主机任务也不会被误回收。 */
+  renewGenerationLeases(ownerId, now, leaseUntil) { return Number(this.db.prepare("UPDATE generation_jobs SET lease_until = ?, updated_at = ? WHERE status = 'running' AND owner_instance_id = ?").run(leaseUntil, now, ownerId).changes || 0); }
+  getExpiredForeignJobs(ownerId, now) { return this.db.prepare("SELECT id FROM generation_jobs WHERE status = 'running' AND owner_instance_id IS NOT NULL AND owner_instance_id <> ? AND (lease_until IS NULL OR lease_until < ?)").all(ownerId, now); }
   getGenerationSnapshot(job) {
     const chunks = this.db.prepare('SELECT kind, delta_text FROM generation_chunks WHERE job_id = ? ORDER BY id').all(job.id);
     let content = ''; let reasoning = ''; for (const c of chunks) { if (c.kind === 'content') content += c.delta_text; else if (c.kind === 'reasoning') reasoning += c.delta_text; }
@@ -334,9 +341,10 @@ export class Store {
     try { this.db.exec('PRAGMA optimize;'); const r = this.db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get(); return r || true; } catch { return null; }
   }
   /** 仅在新进程启动时调用：将 last known partial 转成可显示的中断助手消息；已完成/已停任务不动。 */
-  recoverInterruptedGenerations(now = Date.now()) {
-    this.releaseStaleUsageReservations(now);
-    const rows = this.db.prepare("SELECT * FROM generation_jobs WHERE status = 'running'").all(); const recovered = [];
+  recoverInterruptedGenerations(now = Date.now(), expireForeignOwnerId = null) {
+    if (!expireForeignOwnerId) this.releaseStaleUsageReservations(now);
+    // 启动恢复(ownerId=null)：回收全部上一进程running；运行时看门狗：只回收明确属于其他owner且租约已过期的任务，当前实例即使暂时无输出也不会被误伤。
+    const rows = expireForeignOwnerId ? this.db.prepare("SELECT * FROM generation_jobs WHERE status = 'running' AND owner_instance_id IS NOT NULL AND owner_instance_id <> ? AND (lease_until IS NULL OR lease_until < ?)").all(expireForeignOwnerId, now) : this.db.prepare("SELECT * FROM generation_jobs WHERE status = 'running'").all(); const recovered = [];
     for (const job of rows) {
       const existing = this.db.prepare('SELECT id FROM messages WHERE conversation_id = ? AND role = ? AND created_at >= ? ORDER BY id DESC LIMIT 1').get(job.conversation_id, 'assistant', job.created_at);
       const snapshot = this.getGenerationSnapshot(job); let messageId = existing?.id || null;
@@ -344,11 +352,11 @@ export class Store {
       if (!messageId && (snapshot.content || snapshot.reasoning)) {
         const conv = this.getConversation(job.conversation_id);
         if (conv) {
-          messageId = this.addMessage({ conversationId: job.conversation_id, role: 'assistant', content: snapshot.content, reasoning: snapshot.reasoning, modelId: job.model_id, now, elapsedMs: Math.max(0, now - job.created_at), finishReason: 'interrupted', aborted: true, errorCode: 'host_restarted', errorMessage: '主机停止或重启，已保留中断前保存的部分回答；可重新生成。' });
+          messageId = this.addMessage({ conversationId: job.conversation_id, role: 'assistant', content: snapshot.content, reasoning: snapshot.reasoning, modelId: job.model_id, now, elapsedMs: Math.max(0, now - job.created_at), finishReason: 'interrupted', aborted: true, errorCode: expireForeignOwnerId ? 'owner_lease_expired' : 'host_restarted', errorMessage: expireForeignOwnerId ? '生成任务所有者失联且租约已过期，已保留部分回答；可重新生成。' : '主机停止或重启，已保留中断前保存的部分回答；可重新生成。' });
           this.updateConversation(job.conversation_id, { updatedAt: now }, now);
         }
       }
-      this.finishGenerationJob(job.id, { status: 'interrupted', finishReason: 'interrupted', errorCode: 'host_restarted', errorMessage: '主机停止或重启导致生成中断', messageId, now }); recovered.push(job.id);
+      this.finishGenerationJob(job.id, { status: 'interrupted', finishReason: 'interrupted', errorCode: expireForeignOwnerId ? 'owner_lease_expired' : 'host_restarted', errorMessage: expireForeignOwnerId ? '生成任务所有者失联且租约已过期' : '主机停止或重启导致生成中断', messageId, now }); recovered.push(job.id);
     }
     return recovered;
   }

@@ -224,6 +224,9 @@ export function createGateway(options = {}) {
   }
   let shuttingDown = false;
   let gatewayLockOwner = null;
+  const instanceOwnerId = randomId('instance', 10);
+  const jobLeaseMs = Math.max(3000, Number(env.FUFU_JOB_LEASE_MS) || 30000);
+  const leaseInterval = setInterval(() => { try { const now = Date.now(); store.renewGenerationLeases(instanceOwnerId, now, now + jobLeaseMs); const expired = store.recoverInterruptedGenerations(now, instanceOwnerId); if (expired.length) logger.warn?.('[fufu] expired owner generation leases recovered:', expired.length); } catch (err) { logger.warn?.('[fufu] generation lease watchdog failed:', err?.message || err); } }, Math.max(1000, Math.min(Math.floor(jobLeaseMs / 2), Number(env.FUFU_JOB_LEASE_RENEW_MS) || 5000))); leaseInterval.unref?.();
   let completedSinceMaintenance = 0;
   const maintenanceInterval = setInterval(() => { try { store.pruneGenerationJobs({ retentionMs: Math.max(60_000, Number(env.FUFU_JOB_RETENTION_MS) || 7 * 24 * 60 * 60_000) }); store.maintenance(); } catch (err) { logger.warn?.('[fufu] periodic maintenance failed:', err?.message || err); } }, Math.max(5000, Number(env.FUFU_MAINTENANCE_INTERVAL_MS) || 30 * 60_000)); maintenanceInterval.unref?.();
   const forcedAdminTrustedOnly = options.adminTrustedOnly === true || env.FUFU_ADMIN_TRUSTED_ONLY === '1';
@@ -1007,7 +1010,7 @@ export function createGateway(options = {}) {
       usageReserved = Math.min(memberDailyLimit, desired, available);
       store.reserveDailyUsage(account.id, usageDay, usageReserved, generationStartedAt);
     }
-    if (!store.startGenerationJob({ id: generationJobId, conversationId: conv.id, accountId: account.id, modelId: model.id, now: generationStartedAt })) throw new HttpError(409, 'generation_in_progress', '这段对话正在生成回答，不能同时提交两条。');
+    if (!store.startGenerationJob({ id: generationJobId, conversationId: conv.id, accountId: account.id, modelId: model.id, now: generationStartedAt, ownerId: instanceOwnerId, leaseUntil: generationStartedAt + jobLeaseMs })) throw new HttpError(409, 'generation_in_progress', '这段对话正在生成回答，不能同时提交两条。');
     store.db.exec('COMMIT');
     } catch (err) { try { store.db.exec('ROLLBACK'); } catch { /* ignore */ } if (err instanceof HttpError) throw err; throw new HttpError(409, 'generation_conflict', '创建生成任务失败，消息未写入，请重试。'); }
 
@@ -1875,6 +1878,7 @@ export function createGateway(options = {}) {
       for (const entry of activeGenerations.values()) { try { entry.abort(); } catch { /* ignore */ } }
       if (activeGenerations.size) { const until = Date.now() + 800; while (activeGenerations.size && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 20)); }
       clearInterval(maintenanceInterval);
+      clearInterval(leaseInterval);
       try { server.closeAllConnections?.(); } catch { /* ignore */ }
       await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 500))]);
       try { if (gatewayLockOwner && JSON.parse(fs.readFileSync(path.join(dataDir, 'gateway.lock'), 'utf8')).ownerId === gatewayLockOwner) fs.unlinkSync(path.join(dataDir, 'gateway.lock')); } catch { /* ignore */ }
