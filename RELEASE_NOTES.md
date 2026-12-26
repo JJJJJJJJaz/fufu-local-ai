@@ -1,35 +1,42 @@
-# 芙芙 Fufu v0.9.0 · Linux／NAS／服务器／Docker 无头主机端（预览）
+# 芙芙 Fufu v0.9.1 · Linux／Docker 主机端（真实 Ubuntu 容器验收通过）
 
-本版把 Windows 电脑承担的主机端职责移植到 Linux 主机：网关、账户、可信设备、对话/消息、后台生成、模型连接、备份恢复与管理控制台。**不是手机端替代品**；Android 壳保持 `0.3.4 / versionCode 8`。Windows 桌面端继续保留，并因共享核心修复升级到 `0.9.0`。
+本版交付可替代 Windows 电脑主机职责的 Linux/Docker 无头版；Android 保持 `0.3.4 / code8`，Windows 同步升级 `0.9.1`。v0.9.0 初版真实容器启动时暴露出容器内 `APP_HOST=0.0.0.0` 被 LAN 安全规则拒绝；v0.9.1 增加仅显式 `FUFU_ALLOW_WILDCARD_BIND=1` 的容器绑定，再通过 GitHub Actions 真实 Ubuntu 作业完整验证。
 
-> **验收边界先说清楚：本开发机没有 Docker/Podman/WSL 发行版且当前非管理员，未能实际执行 docker build/run、Linux systemd 或 NAS/ARM/GPU 验收。** Dockerfile/Compose/systemd 通过静态审计；跨平台保险库用显式文件 provider 在 Node 层实际测试。发布的是可供真实 Linux 主机构建的源码/部署包，不宣称已有验证过的容器镜像。
+## 真实 Linux/Docker 验收证据（不是模拟）
 
-## Linux/Docker 主机功能
+GitHub Actions 运行 `51979100226`，作业 `Linux / Docker headless host (real Ubuntu container)`（job `160711249211`）结论 **success**，全部步骤通过：
 
-- **跨平台数据目录**：`FUFU_DATA_DIR` / `JINSHAN_DATA_DIR` / `--data-dir`，容器挂 `/data`。
-- **主密钥保险库**：Linux/Docker 默认 `FUFU_SECRET_PROVIDER=file`，首次启动自动生成 `<dataDir>/secrets/master.key`（32字节随机、0600），也可 `FUFU_MASTER_KEY_FILE` 挂载 Docker Secret/外部文件。AES-256-GCM 随机 IV、AAD 认证，API Key/TOTP/管理令牌/机器备份密钥不再明文落盘。显式外部密钥缺失/长度错误拒绝启动，不回退明文。
-- **Windows 保持 DPAPI**：默认不改已有 DPAPI 密文，本版 DPAPI 测试3项、备份加密2项通过。
-- **备份**：移除旧的非 Windows 明文工作密钥分支；机器密钥用同一受保护保险库，跨机迁移用独立口令的加密备份，错误口令/篡改拒绝。恢复仍先安全快照；旧配置中的 Windows DPAPI API Key/TOTP 在 Linux 不会被冒充解密，需重新填写/绑定。
-- **无头 CLI `bin/fufu-host.mjs` / `fufu-host`**：`version`、`doctor`、`admin-url`、`backup-create/list/inspect/restore --yes`。管理密文由主密钥解出仅供可信终端显示；备份口令只读环境变量 `FUFU_BACKUP_PASSPHRASE`，不放命令行参数。
-- **无头管理后台**：`FUFU_ADMIN_ALLOW_REMOTE=1`（options.allowRemoteAdmin）显式允许非回环 Host/Browser 访问 `/api/admin/*`，仍强制独立高熵管理密钥；短于32字符的显式 ADMIN_TOKEN 即使请求远程也不放行。默认仍回环限定。推荐只发布到主机回环并用 SSH 隧道/私有 Tailscale Serve，管理后台不暴露公网。
-- **Dockerfile / docker-compose.yml**：Node 22 bookworm-slim，非root `node`，`/data`卷，健康检查 `/api/ping`，SIGTERM，`init:true`、restart unless-stopped、cap_drop ALL、no-new-privileges、日志轮转、默认发布 `127.0.0.1:8787`，带 host.docker.internal:host-gateway 方便连接宿主机模型。镜像不包含 Windows Electron/模型启动器/凭据。
-- **systemd**：deploy/systemd/fufu-host.service 非root、StateDirectory、ProtectSystem=strict、只数据目录可写、UMask0077、SIGTERM、NoNewPrivileges；fufu.env.example。
-- **模型**：Linux/Docker 主机使用外部 OpenAI 兼容端点（同网 Ollama/llama.cpp、另一台 GPU 电脑、或用户选择的云 API）。容器里的127.0.0.1不是宿主机，文档给出 host.docker.internal/网络服务名/局域网地址；不捆绑 Windows 模型启动器、CUDA/驱动或模型权重。
-- **文档**：docs/LINUX_DOCKER.md 覆盖 Compose、NAS 权限、管理访问、模型、主密钥、Windows→Linux口令迁移、CLI备份恢复、systemd、宿主机Tailscale、未验证边界。
+1. 在真实 Ubuntu runner 上运行 `tests/linux-host.test.mjs`（4项）与 `tests/linux-deploy-config.test.mjs`（1项）通过。
+2. `docker build --tag fufu-host:ci --file Dockerfile .` 成功构建真实镜像。
+3. Docker 以非 root 启动：`id -u` 为1000；容器内真实 `HEALTHCHECK` 从 starting 变为 **healthy**；访问 `/api/ping` 成功。
+4. 主密钥 `/data/secrets/master.key` 实际权限 `600`；`admin-token.txt` 实际以 `fufu:aesgcm:v1:` 密文落盘；`doctor` 报告 `linux/x64`、`secretProvider=file`、数据库存在。
+5. 容器内 `admin-url` CLI 可解密管理链接；真实宿主→发布端口 `/api/admin/overview` 无令牌和错误令牌均401、有效高熵令牌200；管理员密码登录及普通成员邀请码注册成功，创建备份前标记账户。
+6. 带口令 `backup-create` 在容器内生成了真实的加密便携备份；随后新增备份后标记账户。
+7. `docker stop --time 15` 正常停止并移除原容器；用原镜像新容器挂载同一脏数据卷离线 `restore --yes`，输出 `ok` 且有 `pre-restore` 安全快照；重启新容器再次健康。
+8. 重启后验证：管理员仍可登录；备份前的 `ci_keep_before_backup` 存在；备份后的 `ci_drop_after_backup` 消失，数据库确实回滚到备份点；日志输出 `restore verified: accounts=2 ...`、`真实容器回归通过`。
 
-## 验证记录
+因此：**Linux x64 主机版核心、Dockerfile 实际构建、非root容器、健康检查、加密密钥、管理入口、备份与停服恢复闭环已真实运行通过。** 不是 Windows 上的进程模拟。
 
-- 新增 `tests/linux-host.test.mjs` **3项通过**：
-  1. 模拟Linux文件provider：主密钥自动生成/重载、AES-GCM不同IV、篡改/错主密钥拒绝、外部Secret缺失拒绝；API Key与管理令牌密文落盘并重启解密；带口令备份跨目录恢复/安全快照/错误口令拒绝。
-  2. CLI实例：version/doctor/admin-url、带口令环境变量生成与检查备份、不带--yes恢复拒绝、错误口令失败。
-  3. 远程管理：默认非回环Host 403；显式允许后仍无/错token 401、有效高熵token 200；短ADMIN_TOKEN不放行。
-- 新增 `tests/linux-deploy-config.test.mjs` **1项通过**：静态检查Dockerfile COPY源存在、非root/卷/健康检查/SIGTERM；Compose默认回环、持久卷、降权；systemd硬化、管理密钥不进环境文件；Dockerignore排除.env；文档边界。
-- Windows兼容回归：`tests/dpapi.test.mjs`3项、`tests/backup-encryption.test.mjs`2项通过。
-- 这是Node层在Windows上用 `FUFU_SECRET_PROVIDER=file` 模拟Linux保险库的实测，**不是Linux内核/容器实测**。未执行 Docker build/run/Compose health、systemd启动、NAS挂载权限、ARM64、GPU直通或Tailscale容器网络。当前无管理员权限且无Docker/Podman/WSL发行版；不把静态审计当运行验收。
+仍有明确未验证：本机没有 Docker/WSL，未在 Synology/QNAP/Unraid/TrueNAS 实机、ARM64、GPU直通、真实 Tailscale 容器网络或长时间运行/自动更新场景验收。未执行第三方安全审计或硬件认证。Windows 原生模型启动器和 Electron 桌面 GUI 不包含在 Docker 主机中。
 
-## 附件说明
+## 功能
 
-- `Fufu-Host-0.9.0-source.tar.gz`：Linux/Docker主机源码与部署资产（含Dockerfile、compose、systemd、文档、网页、无头CLI）。在真实Linux主机解压后可 `docker compose up -d --build`；这是**源码包，不是预构建镜像**。
-- `Fufu-Setup-0.9.0.exe`：Windows桌面版，共享核心；内置 Android 0.3.4 APK。
-- `Fufu-Mobile-0.3.4.apk`：与v0.8.5相同，无需因本版重装。
-- `SHA256SUMS.txt`：全部附件校验值。
+- `Dockerfile`（Node 22 slim，非root、`/data`卷、HEALTHCHECK、SIGTERM、日志、cap_drop/no-new-privileges）；`docker-compose.yml` 默认只发布宿主机 `127.0.0.1:8787`，命名卷，restart unless-stopped，init；`.env.example`。
+- Linux/Docker 使用主密钥保险库 AES-256-GCM：自动生成 `secrets/master.key` 0600，或挂载外部 `FUFU_MASTER_KEY_FILE`，缺失/长度错拒绝不降级明文。模型 API Key、TOTP、管理密钥、机器备份密钥受保护。Windows 默认继续 DPAPI。
+- 机器备份密钥不再在非Windows明文保存；带独立口令的备份可跨机/跨平台迁移恢复。Windows DPAPI 的旧 API Key/TOTP 到 Linux 需要重新填写/绑定，不能冒充解密。
+- `bin/fufu-host.mjs` / `fufu-host`：version/doctor/admin-url/backup-create/backup-list/backup-inspect/restore --yes；口令仅从环境变量 `FUFU_BACKUP_PASSPHRASE` 读取。
+- 显式 `FUFU_ADMIN_ALLOW_REMOTE=1` 才允许非回环管理入口，仍强制高熵独立管理密钥（短于32字符的显式 ADMIN_TOKEN 不放行）；默认回环规则与普通LAN默认限制不变。容器绑定仅允许显式 `FUFU_ALLOW_WILDCARD_BIND=1`，Compose默认宿主机发布仍限127.0.0.1。建议主机Tailscale/SSH私网做管理，不直接暴露公网。
+- `deploy/systemd/fufu-host.service` 与 env 示例：非root、StateDirectory、只读系统、只数据目录可写、SIGTERM、NoNewPrivileges。未在真实 systemd 实机运行，静态审计通过。
+- 模型经外部OpenAI兼容端点连接 Ollama/vLLM/另一台GPU电脑或云API；Docker `host.docker.internal:host-gateway` 示例。不捆绑 Windows 启动器/GPU驱动/模型权重。
+- `docs/LINUX_DOCKER.md`：Compose、NAS挂载权限、管理、模型、主密钥、Windows口令迁移、CLI备份恢复、systemd、Tailscale与限制。
+
+## 其他回归
+
+本地 Windows Node 测试共72项通过（含 linux-host4、linux-deploy-config1、Windows DPAPI3、备份加密等）；真实 Chrome 主回归44项通过。GitHub Actions 同次运行还包含 Windows DPAPI/模型、后端、Chrome E2E；可在 Actions 运行页查阅。没有把 Windows 测试当成 Linux；上述容器验收来自 GitHub Ubuntu 日志。
+
+## 附件
+
+- `Fufu-Host-0.9.1-source.tar.gz`：含已验证 Dockerfile/Compose/systemd/CLI/源码的 Linux 主机构建包（非预构建镜像）。在真实 Linux 执行 `docker compose up -d --build`。
+- `Fufu-Setup-0.9.1.exe`：Windows 桌面版共享核心修复，继续可用。
+- `Fufu-Mobile-0.3.4.apk`：与上版相同，不必因本版重装。
+- `SHA256SUMS.txt`：全部 SHA-256。

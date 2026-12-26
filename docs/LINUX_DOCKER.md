@@ -143,16 +143,19 @@ sudo tailscale funnel --bg http://127.0.0.1:8787
 
 芙芙控制台「手机访问地址 / FUFU_PUBLIC_URL」填写实际 HTTPS 地址，用来生成管理员可信手机配对二维码。管理员可信手机由手机 AndroidKeyStore 私钥签随机挑战，服务器只存公钥；没有 Windows 桌面时，用上文的浏览器管理后台生成一次性配对码/查看撤销。公网 Funnel 便捷模式仍要独立强管理员密码、邀请码、失败限速；不要复用其他服务密码，愿意的话可自行开启 TOTP。
 
-## 九、已实现与验收状态
+## 九、实际验收状态
 
-实现应逐项有证据；在真实 Linux 容器中实际运行前，Docker 文件只是待验证交付，不是“已实测镜像”。项目测试覆盖：
+### 已在真实 GitHub Actions Ubuntu 容器通过（运行51979100226 / job160711249211）
 
-- `tests/linux-host.test.mjs`：主密钥自动生成/重载、AES-256-GCM 随机 IV/篡改/错密钥拒绝、配置 API Key 明文不落盘、管理密钥加密落盘、无头网关启动/登录；带口令备份跨目录恢复（模拟另一主机）及 CLI。
-- `tests/dpapi.test.mjs`、`tests/backup-encryption.test.mjs`：Windows DPAPI 及已有备份不回归。
-- 现有账户、聊天、后端生成、限速、可信设备、Chrome UI 回归仍须在新版本后运行。
+- `docker build` 实际构建成功；非 root UID 1000 启动；Docker 原生 HEALTHCHECK 从 starting 变 healthy。
+- `tests/linux-host.test.mjs` 4项、`tests/linux-deploy-config.test.mjs` 1项在 Ubuntu 通过。
+- `/data/secrets/master.key` 权限600；管理密钥实际密文前缀 `fufu:aesgcm:v1:`；`doctor` 报告 `linux/x64`、`file` provider、数据库存在。
+- 管理员管理链接、远程管理无/错 token 401、有效 token 200；普通成员注册；带口令备份实际生成。
+- 停容器→新容器挂载同卷离线恢复（输出 ok 且有恢复前快照）→重启变 healthy；备份前成员保留，备份后成员消失，管理员仍可登录。真实运行日志显示 `restore verified: accounts=2 ...` 与 `真实容器回归通过`。
 
-尚未验证且必须如实说明：
+### 已实现但仍有验收边界
 
-- 本开发机没有 Docker/Podman/WSL Linux 发行版，不能声称已构建、启动或通过真实 Linux 容器；
-- 未在 Synology/QNAP/Unraid/TrueNAS、ARM64 NAS 或 GPU 直通环境实跑；
-- 不含 Linux 桌面 GUI、托盘、Windows 安装器/自动更新；本地模型启动器不是此无头版组成部分。
+- 这个开发机没有 Docker/Podman/WSL，因此上述验收由 GitHub 托管 Ubuntu runner 完成，证据是公开 Actions 日志，而不是本机容器。
+- systemd 单元只做静态审计，没有真实 systemd 实机启动记录。
+- 没有在 Synology/QNAP/Unraid/TrueNAS、ARM64、GPU 直通、真实 Tailscale 容器网络实机验收；容器内不运行模型推理，只连接兼容端点。x86_64 Docker 已实测不等于所有 NAS/ARM 已验证。
+- Docker/Linux 无头主机不含 Windows Electron GUI、托盘、安装器/自动更新、Windows 本地模型启动器；不声称第三方安全审计/硬件认证。详见 RELEASE_NOTES.md。
