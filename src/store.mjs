@@ -18,6 +18,39 @@ export class Store {
     // v0.7 认证限速持久化：只存带域哈希的键，跨重启累计；不含原始 IP/用户名。
     this.db.exec(`CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL, reset_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_rate_limits_reset ON rate_limits(reset_at);`);
+    // v0.8 管理员可信设备：仅存公钥与一次性挑战，绝无私钥/生物识别数据。设备删除随账户级联。
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS admin_trusted_credentials (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        public_key_spki TEXT NOT NULL,
+        algorithm TEXT NOT NULL DEFAULT 'ECDSA-P256-SHA256',
+        created_at INTEGER NOT NULL,
+        last_used_at INTEGER,
+        revoked_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_admin_cred_account ON admin_trusted_credentials(account_id, revoked_at);
+      CREATE TABLE IF NOT EXISTS admin_device_challenges (
+        id TEXT PRIMARY KEY,
+        credential_id TEXT NOT NULL REFERENCES admin_trusted_credentials(id) ON DELETE CASCADE,
+        account_id TEXT NOT NULL,
+        nonce TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        used_at INTEGER,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_admin_challenge_expiry ON admin_device_challenges(expires_at);
+      CREATE TABLE IF NOT EXISTS admin_device_pairings (
+        code_hash TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        name_hint TEXT NOT NULL DEFAULT '',
+        expires_at INTEGER NOT NULL,
+        used_at INTEGER,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+    `);
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS accounts (
         id TEXT PRIMARY KEY,
@@ -93,6 +126,9 @@ export class Store {
       }
     }
 
+    const deviceAuthCols = new Set(this.db.prepare('PRAGMA table_info(devices)').all().map((c) => c.name));
+    if (!deviceAuthCols.has('admin_credential_id')) this.db.exec('ALTER TABLE devices ADD COLUMN admin_credential_id TEXT');
+    if (!deviceAuthCols.has('expires_at')) this.db.exec('ALTER TABLE devices ADD COLUMN expires_at INTEGER');
     const deviceCols = new Set(this.db.prepare('PRAGMA table_info(devices)').all().map((c) => c.name));
     if (!deviceCols.has('account_id')) this.db.exec('ALTER TABLE devices ADD COLUMN account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL');
     const inviteCols = new Set(this.db.prepare('PRAGMA table_info(invitations)').all().map((c) => c.name));
@@ -281,6 +317,29 @@ export class Store {
 
   clearRateLimit(key) { this.db.prepare('DELETE FROM rate_limits WHERE key = ?').run(key); }
 
+  createAdminTrustedCredential({ id, accountId, name, publicKeySpki, algorithm = 'ECDSA-P256-SHA256', now }) {
+    this.db.prepare('INSERT INTO admin_trusted_credentials(id, account_id, name, public_key_spki, algorithm, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, accountId, name, publicKeySpki, algorithm, now);
+    return this.getAdminTrustedCredential(id);
+  }
+
+  getAdminTrustedCredential(id) { return this.db.prepare('SELECT * FROM admin_trusted_credentials WHERE id = ?').get(id) || null; }
+  listAdminTrustedCredentials(accountId) { return this.db.prepare('SELECT id, account_id, name, algorithm, created_at, last_used_at, revoked_at FROM admin_trusted_credentials WHERE account_id = ? ORDER BY created_at DESC').all(accountId); }
+  countActiveAdminTrustedCredentials(accountId) { return Number(this.db.prepare('SELECT COUNT(*) AS n FROM admin_trusted_credentials WHERE account_id = ? AND revoked_at IS NULL').get(accountId).n); }
+  revokeAdminTrustedCredential(id, accountId, now) { return this.db.prepare('UPDATE admin_trusted_credentials SET revoked_at = ? WHERE id = ? AND account_id = ? AND revoked_at IS NULL').run(now, id, accountId).changes > 0; }
+  touchAdminTrustedCredential(id, now) { this.db.prepare('UPDATE admin_trusted_credentials SET last_used_at = ? WHERE id = ?').run(now, id); }
+  createAdminChallenge({ id, credentialId, accountId, nonce, expiresAt, now }) { this.db.prepare('INSERT INTO admin_device_challenges(id, credential_id, account_id, nonce, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, credentialId, accountId, nonce, expiresAt, now); return this.getAdminChallenge(id); }
+  getAdminChallenge(id) { return this.db.prepare('SELECT * FROM admin_device_challenges WHERE id = ?').get(id) || null; }
+  /** 原子消费：只有 used_at 为空且未过期的挑战可由一个请求成功标记。 */
+  consumeAdminChallenge(id, now) { return this.db.prepare('UPDATE admin_device_challenges SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at >= ?').run(now, id, now).changes === 1; }
+  pruneAdminChallenges(now) { this.db.prepare('DELETE FROM admin_device_challenges WHERE expires_at < ?').run(now); }
+  createAdminPairing({ codeHash, accountId, nameHint = '', expiresAt, now }) { this.db.prepare('INSERT INTO admin_device_pairings(code_hash, account_id, name_hint, expires_at, created_at) VALUES (?, ?, ?, ?, ?)').run(codeHash, accountId, nameHint, expiresAt, now); }
+  getAdminPairing(codeHash) { return this.db.prepare('SELECT * FROM admin_device_pairings WHERE code_hash = ?').get(codeHash) || null; }
+  /** 原子消费一次性配对码：只有未用过且未过期才成功；并发/重放只能一个成功。 */
+  consumeAdminPairing(codeHash, now) { return this.db.prepare('UPDATE admin_device_pairings SET used_at = ? WHERE code_hash = ? AND used_at IS NULL AND expires_at >= ?').run(now, codeHash, now).changes === 1; }
+  revokeSessionsForAdminCredential(credentialId, now) { return this.db.prepare('UPDATE devices SET revoked_at = ? WHERE admin_credential_id = ? AND revoked_at IS NULL').run(now, credentialId).changes; }
+  getSetting(key) { return this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value ?? null; }
+  setSetting(key, value, now = Date.now()) { this.db.prepare('INSERT INTO settings(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').run(key, String(value), now); }
+
   enableTotp(id, { counter, now }) {
     const r = this.db.prepare('UPDATE accounts SET totp_enabled_at = ?, totp_last_counter = ?, updated_at = ? WHERE id = ? AND totp_secret_enc <> ?').run(now, counter, now, id, '');
     return r.changes > 0;
@@ -410,8 +469,8 @@ export class Store {
     this.db.prepare('UPDATE pair_codes SET used_at = ?, used_by = ? WHERE code = ?').run(now, deviceId, code);
   }
 
-  createDevice({ id, name, tokenHash, now, accountId = null }) {
-    this.db.prepare('INSERT INTO devices (id, name, token_hash, created_at, last_seen_at, account_id) VALUES (?, ?, ?, ?, ?, ?)').run(id, name, tokenHash, now, now, accountId);
+  createDevice({ id, name, tokenHash, now, accountId = null, adminCredentialId = null, expiresAt = null }) {
+    this.db.prepare('INSERT INTO devices (id, name, token_hash, created_at, last_seen_at, account_id, admin_credential_id, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id, name, tokenHash, now, now, accountId, adminCredentialId, expiresAt);
   }
 
   getDeviceByTokenHash(hash) {
@@ -420,7 +479,7 @@ export class Store {
 
   getSessionByTokenHash(hash) {
     return this.db.prepare(`
-      SELECT d.id, d.name AS device_name, d.created_at AS device_created_at, d.last_seen_at AS device_last_seen_at,
+      SELECT d.id, d.name AS device_name, d.created_at AS device_created_at, d.last_seen_at AS device_last_seen_at, d.admin_credential_id, d.expires_at AS device_expires_at,
              a.id AS account_id, a.username AS account_username, a.role AS account_role, a.created_at AS account_created_at,
              a.last_login_at AS account_last_login_at, a.disabled_at AS account_disabled_at
       FROM devices d JOIN accounts a ON a.id = d.account_id

@@ -1,6 +1,7 @@
 import { renderMarkdown, escapeHtml } from '/markdown.js';
 import { mountFirstRunNotice } from '/notice.js';
 import { createOnboarding } from '/admin/onboarding.js';
+import qrcode from '../vendor/qrcode.mjs';
 
 const $ = (id) => document.getElementById(id);
 const esc = (v) => escapeHtml(v ?? '');
@@ -98,6 +99,9 @@ const state = {
   accounts: [],
   invitations: [],
   backups: [],
+  adminDevices: [],
+  adminDevicePolicy: null,
+  adminPairing: null,
   lastRestore: null,
   guiRestoreAvailable: false,
   restoreBusy: false,
@@ -247,7 +251,7 @@ async function refreshData({ silent = false, withDetail = false } = {}) {
   const epoch = state.dataEpoch;
   try {
     const q = state.view === 'conversations' ? state.convQuery : '';
-    const [overview, modelsRes, devicesRes, convRes, eventsRes, accountsRes, invitationsRes, backupsRes] = await Promise.all([
+    const [overview, modelsRes, devicesRes, convRes, eventsRes, accountsRes, invitationsRes, backupsRes, adminDevicesRes] = await Promise.all([
       api('/api/admin/overview'),
       api('/api/admin/models'),
       api('/api/admin/devices'),
@@ -255,7 +259,8 @@ async function refreshData({ silent = false, withDetail = false } = {}) {
       api('/api/admin/events?limit=300'),
       api('/api/admin/accounts'),
       api('/api/admin/invitations'),
-      api('/api/admin/backups')
+      api('/api/admin/backups'),
+      api('/api/admin/admin-devices')
     ]);
     // 数据清理等破坏性操作会递增 epoch；已经过期的在途响应不得把旧数据写回来。
     if (epoch !== state.dataEpoch) return;
@@ -267,6 +272,8 @@ async function refreshData({ silent = false, withDetail = false } = {}) {
     state.conversations = convRes.conversations || [];
     state.events = eventsRes.events || [];
     state.backups = backupsRes.backups || [];
+    state.adminDevices = adminDevicesRes.devices || [];
+    state.adminDevicePolicy = adminDevicesRes;
     state.lastRestore = backupsRes.lastRestore || null;
     state.guiRestoreAvailable = !!backupsRes.guiRestoreAvailable;
     state.loading = false;
@@ -803,6 +810,17 @@ function settingsHtml() {
   return `<div class="page-fade">
     <div class="settings-layout">
       <div class="settings-stack">
+        <section class="card settings-card admin-trust-card">
+          <div class="settings-card-head"><h3>管理员可信手机（v0.8 预览）</h3><p>仅保护唯一管理员：手机在 Android 系统密钥库生成不可导出的私钥，电脑只登记公钥；手机对一次性随机挑战签名才能登录管理员。普通成员继续用密码，不需要绑定。</p></div>
+          <div class="kv-list">
+            <div class="kv"><span>管理员账户</span><strong>${esc(state.adminDevicePolicy?.adminUsername || '—')} · 唯一管理员</strong></div>
+            <div class="kv"><span>强制可信设备策略</span><strong class="${state.adminDevicePolicy?.adminTrustedOnly ? 'good' : ''}">${state.adminDevicePolicy?.adminTrustedOnly ? '严格模式已启用（管理员密码公网登录停用）' : '预览阶段：尚未启用强制；当前管理员仍可按 v0.7 方式使用'}</strong></div>
+            <div class="kv"><span>可信手机凭证</span><strong>${state.adminDevices.filter((d) => d.active).length} 台可用 · ${state.adminDevices.filter((d) => !d.active).length} 台已撤销</strong></div>
+          </div>
+          ${state.adminPairing ? `<div class="note-box spaced backup-pass-row admin-pairing-box"><strong>一次性配对码（仅显示本次，${fmtDateTime(state.adminPairing.expiresAt)} 过期）</strong><div class="admin-pairing-row"><img alt="管理员手机配对二维码" src="${esc(state.adminPairing.qr)}" width="188" height="188" class="admin-pairing-qr"><div class="admin-pairing-copy"><small>服务器：<code>${esc(state.adminPairing.payload.server || '未检测到公网地址；请保持手机 App 配置同一服务器')}</code></small><small>用新版芙芙安卓 App 扫描二维码，或复制下方内容交给 App。配对码只可使用一次，不要发给他人。</small><div class="backup-buttons admin-pairing-actions"><button class="btn ghost small" type="button" data-action="copy-text" data-text="${esc(state.adminPairing.uri)}">${ICON.copy}复制配对内容</button><button class="btn ghost small" type="button" data-action="dismiss-pairing">${ICON.x}隐藏</button></div></div></div></div>` : `<div class="backup-buttons admin-pairing-actions"><button class="btn primary" type="button" data-action="generate-admin-pairing">${ICON.phone}生成管理员手机配对码</button></div>`}
+          ${state.adminDevices.length ? `<div class="backup-list admin-device-list">${state.adminDevices.map((d) => `<div class="backup-row"><span class="backup-kind ${d.active ? 'manual' : 'pre-restore'}">${d.active ? '可用' : '已撤销'}</span><div><strong class="mono">${esc(d.name)}</strong><small>${esc(d.algorithm)} · 配对 ${fmtDateTime(d.createdAt)} · ${d.lastUsedAt ? '最近使用 ' + fmtDateTime(d.lastUsedAt) : '尚未登录'}${d.revokedAt ? ' · 撤销 ' + fmtDateTime(d.revokedAt) : ''}</small></div><div class="backup-buttons">${d.active ? `<button class="btn ghost small" type="button" data-action="revoke-admin-device" data-id="${esc(d.id)}" data-name="${esc(d.name)}">${ICON.x}撤销</button>` : ''}</div></div>`).join('')}</div>` : `<div class="note-box spaced-sm">还没有管理员可信手机。当前不会阻止管理员沿用旧登录方式；待 Android 原生密钥、扫码与自动续期完成并发布后，再由用户显式启用严格模式。</div>`}
+          <div class="note-box spaced-sm"><b>恢复：</b>手机丢失/换机时在电脑本机撤销旧凭证，再生成新配对码。电脑本机控制台使用独立管理密钥，不依赖手机。数据库只存公钥、设备名与时间；私钥永远不离开手机系统密钥库。<b>当前为开发预览：</b>Android 原生绑定尚未交付，此界面不会自行切换强制策略。</div>
+        </section>
         <section class="card settings-card">
           <div class="settings-card-head"><h3>本机主机</h3><p>给这台电脑起个名字，并填写手机访问它时使用的公网 HTTPS 地址。地址通常由电脑上的 Tailscale Funnel 自动提供。</p></div>
           <form id="settingsForm" class="form-stack" autocomplete="off">
@@ -1232,6 +1250,28 @@ async function restoreLocalBackup(name, mode, btn) {
   }
 }
 
+async function generateAdminPairing(btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('/api/admin/admin-devices/pairing-codes', { method: 'POST', body: { nameHint: '管理员手机', ttlMinutes: 5 } });
+    const payload = { v: 1, type: 'fufu-admin-pair', serverUrl: res.serverUrl || '', username: res.adminUsername, code: res.code, expiresAt: res.expiresAt };
+    const query = new URLSearchParams({ v: '1', server: payload.serverUrl, username: payload.username, code: payload.code, expiresAt: String(payload.expiresAt) }).toString();
+    const uri = `fufu://admin-pair?${query}`;
+    const qr = qrcode(0, 'M'); qr.addData(uri); qr.make();
+    state.adminPairing = { payload, uri, qr: qr.createDataURL(6, 4), expiresAt: res.expiresAt };
+    await refreshData();
+    toast('一次性配对码已生成；5 分钟内用新版管理员手机扫描，仅可使用一次');
+  } catch (err) { toast(err?.message || '生成配对码失败'); if (btn) btn.disabled = false; }
+}
+
+async function revokeAdminDevice(id, name, btn) {
+  if (!id) return;
+  if (!window.confirm(`确定撤销管理员可信设备「${name}」吗？\n\n该手机的所有管理员登录会话会立即失效，之后必须在本机重新配对。其他普通账户不受影响，本机管理控制台仍可使用。`)) return;
+  if (btn) btn.disabled = true;
+  try { const res = await api(`/api/admin/admin-devices/${encodeURIComponent(id)}`, { method: 'DELETE' }); await refreshData(); toast(`已撤销管理员可信设备及 ${res.revokedSessions || 0} 个登录会话`); }
+  catch (err) { toast(err?.message || '撤销设备失败'); if (btn) btn.disabled = false; }
+}
+
 async function handleViewClick(e) {
   const actionEl = e.target.closest('[data-action]');
   if (actionEl) {
@@ -1265,6 +1305,9 @@ async function handleViewClick(e) {
     if (action === 'create-backup') return createLocalBackup(actionEl);
     if (action === 'download-backup') return downloadBackup(actionEl.dataset.name || '');
     if (action === 'restore-backup') return restoreLocalBackup(actionEl.dataset.name || '', actionEl.dataset.mode || '', actionEl);
+    if (action === 'generate-admin-pairing') return generateAdminPairing(actionEl);
+    if (action === 'revoke-admin-device') return revokeAdminDevice(actionEl.dataset.id || '', actionEl.dataset.name || '', actionEl);
+    if (action === 'dismiss-pairing') { state.adminPairing = null; return refreshData(); }
     if (action === 'refresh-data') return refreshData().then(() => toast('数据已刷新'));
     if (action === 'open-onboarding') { onboarding.open(); return; }
     return;

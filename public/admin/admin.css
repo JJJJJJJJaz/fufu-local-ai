@@ -929,3 +929,12 @@ svg { display: block; }
 .backup-report.ok { border-color: rgba(93, 208, 164, .36); background: rgba(32, 124, 95, .12); color: #b7f3da; }
 .backup-report.failed { border-color: rgba(241, 135, 144, .4); background: rgba(158, 53, 62, .13); color: #ffc9cb; }
 .backup-report b { color: inherit; }
+/* v0.8 管理员可信设备管理 */
+.admin-trust-card { border-color: rgba(95, 212, 255, .22); }
+.admin-pairing-box { gap: 9px; }
+.admin-pairing-row { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+.admin-pairing-qr { display: block; width: 188px; height: 188px; background: #fff; border-radius: 12px; padding: 6px; box-sizing: border-box; }
+.admin-pairing-copy { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 6px; }
+.admin-pairing-copy small { display: block; line-height: 1.65; overflow-wrap: anywhere; }
+.admin-pairing-row .backup-buttons, .admin-pairing-actions { display: flex; flex-direction: row; flex: none; gap: 6px; margin-top: 8px; align-items: center; }
+.admin-device-list { margin-top: 12px; }

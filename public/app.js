@@ -11,7 +11,7 @@ const LS = {
   hidden: 'jinshan.hidden.v1',
   settings: 'jinshan.settings.v1'
 };
-const VERSION = '0.7.1';
+const VERSION = '0.8.0';
 
 const state = {
   token: localStorage.getItem(LS.token) || '',
@@ -370,6 +370,10 @@ async function refreshHealth({ manual = false } = {}) {
 }
 function authLost() {
   clearAuthAndCache(true);
+  if (window.FufuNative && typeof window.FufuNative.getCredentialId === 'function') {
+    let credentialId = ''; try { credentialId = String(window.FufuNative.getCredentialId() || ''); } catch { credentialId = ''; }
+    if (credentialId) { autoLoginWithNativeTrustedDevice('管理员会话已失效：'); return; }
+  }
   showAuthView('登录已失效，请重新登录账户。', 'login');
 }
 
@@ -1413,6 +1417,60 @@ function resetConfirm(btn) {
 }
 
 // ============================ 账户认证与离线事件 ============================
+async function finishTrustedAuth(data, { register = false, deviceName, username, pendingInvite = '' } = {}) {
+  clearAuthAndCache(true);
+  state.token = data.token; state.account = data.account; state.device = data.device;
+  state.server = { name: data.serverName || '芙芙主机', version: data.version || VERSION };
+  localStorage.setItem(LS.token, state.token);
+  localStorage.setItem(LS.account, JSON.stringify(state.account));
+  localStorage.setItem(LS.device, JSON.stringify(state.device));
+  localStorage.setItem('jinshan.deviceName', deviceName);
+  localStorage.setItem('jinshan.lastUsername', data.account?.username || username);
+  els.authPassword.value = ''; els.authTotpCode.value = ''; state.authTotpNeeded = false; els.authPasswordConfirm.value = ''; els.authInvite.value = pendingInvite;
+  try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
+  setConnection('connecting', '正在同步账户');
+  const ok = await refreshHealth({ manual: false });
+  if (!ok) throw new Error('已登录，但读取账户信息失败，请重试。');
+  state.health = 'ready'; saveCache(); renderAll(); showApp();
+  showToast(register ? `注册成功，已登录账户「${state.account.username}」` : `欢迎回来，${state.account.username}`, { duration: 2800 });
+  await loadConversationsFromServer();
+}
+/** 原生 Android：用不可导出 Keystore 私钥签服务器随机挑战；服务器只验已配对公钥。 */
+async function requestNativeTrustedAuth() {
+  const bridge = window.FufuNative;
+  const credentialId = bridge && typeof bridge.getCredentialId === 'function' ? String(bridge.getCredentialId() || '') : '';
+  if (!credentialId) throw new Error('管理员只允许已批准的可信手机。请先在电脑本机控制台「管理员可信手机」生成配对码，再用本 App 顶部「绑定」扫码/粘贴完成配对。普通成员不需要绑定。');
+  const challenge = await api('/api/auth/admin-device/challenge', { method: 'POST', body: { credentialId } });
+  let signature = ''; try { signature = String((await bridge.signBase64(challenge.payloadBase64)) || ''); } catch { signature = ''; }
+  if (!signature) throw new Error('手机系统密钥未能完成签名；请在电脑本机撤销旧设备并重新配对。');
+  return api('/api/auth/admin-device/verify', { method: 'POST', body: { challengeId: challenge.challengeId, signature } });
+}
+async function signInTrustedAdminDevice({ deviceName, username }) {
+  const data = await requestNativeTrustedAuth();
+  await finishTrustedAuth(data, { deviceName, username });
+}
+
+let nativeAutoLoginBusy = false;
+/** 原生 App 已配对时：启动或会话失效后直接以 Keystore 签名换新令牌，不先询问管理员密码。失败只展示恢复提示，不循环重试。 */
+async function autoLoginWithNativeTrustedDevice(failurePrefix = '') {
+  if (nativeAutoLoginBusy || !window.FufuNative || typeof window.FufuNative.getCredentialId !== 'function') return false;
+  let credentialId = ''; try { credentialId = String(window.FufuNative.getCredentialId() || ''); } catch { credentialId = ''; }
+  if (!credentialId) return false;
+  nativeAutoLoginBusy = true;
+  try {
+    els.bootScreen.hidden = false; els.authView.hidden = true; els.offlineView.hidden = true;
+    const hint = els.bootScreen.querySelector('.boot-hint'); if (hint) hint.textContent = '正在使用本机可信密钥恢复管理员会话…';
+    const data = await requestNativeTrustedAuth();
+    const deviceName = localStorage.getItem('jinshan.deviceName') || defaultDeviceName();
+    await finishTrustedAuth(data, { deviceName, username: data.account.username });
+    state.booted = true;
+    return true;
+  } catch (err) {
+    const detail = err?.code === 'network' ? '无法连接电脑，请确认电脑端在线。' : (err?.message || '本机可信设备未获电脑批准或已被撤销。');
+    showAuthView(`${failurePrefix || '管理员可信手机自动登录未完成：'}${detail}\n请确认电脑端在线；若设备已撤销，请在电脑本机控制台删除旧设备、生成新配对码，再用本 App 顶部「绑定」重新配对。`);
+    return false;
+  } finally { nativeAutoLoginBusy = false; }
+}
 async function submitAuth(event) {
   event.preventDefault();
   if (state.authBusy) return;
@@ -1439,29 +1497,13 @@ async function submitAuth(event) {
     if (register) body.inviteCode = els.authInvite.value;
     const data = await api(register ? '/api/auth/register' : '/api/auth/login', { method: 'POST', body });
     const pendingInvite = register ? '' : (els.authInvite.value || '');
-    clearAuthAndCache(true);
-    state.token = data.token;
-    state.account = data.account;
-    state.device = data.device;
-    state.server = { name: data.serverName || '芙芙主机', version: data.version || VERSION };
-    localStorage.setItem(LS.token, state.token);
-    localStorage.setItem(LS.account, JSON.stringify(state.account));
-    localStorage.setItem(LS.device, JSON.stringify(state.device));
-    localStorage.setItem('jinshan.deviceName', deviceName);
-    localStorage.setItem('jinshan.lastUsername', data.account?.username || username);
-    els.authPassword.value = ''; els.authTotpCode.value = ''; state.authTotpNeeded = false; els.authPasswordConfirm.value = ''; els.authInvite.value = pendingInvite;
-    try { history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
-    setConnection('connecting', '正在同步账户');
-    const ok = await refreshHealth({ manual: false });
-    if (!ok) throw new Error('已登录，但读取账户信息失败，请重试。');
-    state.health = 'ready';
-    saveCache();
-    renderAll();
-    showApp();
-    showToast(register ? `注册成功，已登录账户「${state.account.username}」` : `欢迎回来，${state.account.username}`, { duration: 2800 });
-    await loadConversationsFromServer();
+    await finishTrustedAuth(data, { register, deviceName, username, pendingInvite });
   } catch (err) {
     if (err?.code === 'network') showError('无法连接你的电脑。请确认电脑端已启动，且网络可以访问它。');
+    else if (!register && err?.code === 'admin_trusted_device_required' && window.FufuNative) {
+      try { await signInTrustedAdminDevice({ deviceName, username }); }
+      catch (trustedErr) { showError(trustedErr?.message || '管理员可信设备验证失败，请重新配对。'); }
+    }
     else if (!register && ['totp_required', 'totp_invalid'].includes(err?.code)) { state.authTotpNeeded = true; renderAuthMode(); showError(err.message || '请输入两步验证码。'); els.authTotpCode.focus(); }
     else showError(err?.message || '登录时出现问题，请稍后再试。');
   } finally {
@@ -1766,6 +1808,10 @@ async function boot() {
   const invitedCode = params.get('invite') || '';
   if (invitedCode) state.authMode = 'register';
   if (!state.token) {
+    if (window.FufuNative && typeof window.FufuNative.getCredentialId === 'function') {
+      let credentialId = ''; try { credentialId = String(window.FufuNative.getCredentialId() || ''); } catch { credentialId = ''; }
+      if (credentialId) { autoLoginWithNativeTrustedDevice(); return; }
+    }
     showAuthView('', state.authMode);
     if (invitedCode) els.authInvite.value = formatInviteDisplay(invitedCode);
     return;
@@ -1782,7 +1828,7 @@ async function boot() {
     state.booted = true;
     await loadConversationsFromServer();
   } catch (err) {
-    if (['auth_failed', 'auth_required', 'device_auth_required', 'device_auth_failed'].includes(err?.code)) {
+    if (['auth_failed', 'auth_required', 'device_auth_required', 'device_auth_failed', 'admin_trusted_device_required'].includes(err?.code)) {
       authLost();
     } else {
       setConnection('offline', '电脑离线');

@@ -19,6 +19,7 @@ import { protectSecret, unprotectSecret, isProtectedSecret } from './src/dpapi.m
 import { readMobileUpdate, syncBundledMobileUpdate, mobileUpdatePaths } from './src/mobile-update.mjs';
 import { createBackup, listBackups, resolveBackupFile, performManagedRestore, inspectBackup, backupBeforeUpgradeIfNeeded, writeVersionMarker } from './src/backup.mjs';
 import { getAssistant, publicAssistants } from './src/assistants.mjs';
+import { generateChallengeNonce, generateCredentialId, validateDevicePublicKey, deviceChallengePayload, verifyDeviceSignature, DEVICE_CHALLENGE_TTL_MS } from './src/trusted-device.mjs';
 import { generateTotpSecret, otpauthUri, verifyTotp, generateRecoveryCodes, hashRecoveryCodes, verifyRecoveryCode, recoveryHashFormat } from './src/totp.mjs';
 import {
   normalizeUsername, validatePassword, hashPassword, verifyPassword, DEFAULT_ADMIN_INITIAL_PASSWORD,
@@ -211,6 +212,8 @@ export function createGateway(options = {}) {
   const staticDir = options.staticDir || PUBLIC_DIR;
   const onRestoreRequested = typeof options.onRestoreRequested === 'function' ? options.onRestoreRequested : null;
   let guiRestoreBusy = false;
+  const forcedAdminTrustedOnly = options.adminTrustedOnly === true || env.FUFU_ADMIN_TRUSTED_ONLY === '1';
+  let adminTrustedOnly = forcedAdminTrustedOnly;
   const staticGzipCache = new Map();
   // 数据安全优先：旧版本首次被新版本打开时，先做 SQLite 一致性升级前快照，失败则不继续迁移。
   try { backupBeforeUpgradeIfNeeded(dataDir, VERSION, logger); } catch (err) { throw new Error(`升级前自动备份失败，已停止加载以保护原始数据：${err?.message || err}`); }
@@ -242,6 +245,13 @@ export function createGateway(options = {}) {
     }
   }
   const store = new Store(dataDir);
+  if (store.getSetting('admin_trusted_only') === '1') adminTrustedOnly = true;
+  if (adminTrustedOnly) {
+    // v0.8 高安全模式：唯一管理员是硬约束（初始管理员由 Store 初始化）。已有多个管理员时不静默降权任何账户，要求维护者先处置。
+    const adminRows = store.db.prepare("SELECT id FROM accounts WHERE role = 'admin'").all();
+    if (adminRows.length !== 1) { store.close(); throw new Error(`管理员可信设备模式要求恰好一个管理员账户，当前数据库有 ${adminRows.length} 个；请先由维护者明确处理多余管理员，软件不会静默降权。`); }
+    store.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_single_admin ON accounts(role) WHERE role = 'admin'");
+  }
   writeVersionMarker(dataDir, VERSION);
   const startedAt = Date.now();
   const machineMaterial = String(options.machineId || env.JINSHAN_MACHINE_ID || readMachineGuid());
@@ -312,7 +322,15 @@ export function createGateway(options = {}) {
     if (!match) throw new HttpError(401, 'auth_required', '请先登录账户。');
     const row = store.getSessionByTokenHash(hashToken(match[1].trim()));
     if (!row) throw new HttpError(401, 'auth_failed', '登录已失效，请重新登录。');
-    store.touchDevice(row.id, Date.now());
+    const now = Date.now();
+    if (row.device_expires_at && Number(row.device_expires_at) <= now) throw new HttpError(401, 'auth_failed', '设备登录已过期，请重新验证可信手机。');
+    if (row.admin_credential_id) {
+      const credential = store.getAdminTrustedCredential(row.admin_credential_id);
+      if (!credential || credential.revoked_at || credential.account_id !== row.account_id) throw new HttpError(401, 'auth_failed', '管理员可信设备已撤销，请重新配对。');
+    } else if (adminTrustedOnly && row.account_role === 'admin') {
+      throw new HttpError(403, 'admin_trusted_device_required', '管理员账户只允许已批准的可信手机登录，请在本机控制台重新配对管理员手机。');
+    }
+    store.touchDevice(row.id, now);
     const account = {
       id: row.account_id, username: row.account_username, role: row.account_role,
       created_at: row.account_created_at, last_login_at: row.account_last_login_at, disabled_at: row.account_disabled_at
@@ -501,6 +519,55 @@ export function createGateway(options = {}) {
       return sendJson(res, 200, { ok: true, token, account: publicAccount(account), device: { id: deviceId, name: deviceName, createdAt: now }, serverName: config.serverName, version: VERSION });
     }
 
+    if (pathname === '/api/auth/admin-device/pair' && method === 'POST') {
+      consumeBucket('admin-device-pair', ip, 20, 10 * 60_000);
+      const body = await readJson(req, 16_384);
+      const code = String(body.code || '').trim(); if (!code || code.length > 128) throw new HttpError(400, 'admin_pairing_invalid', '配对码无效或已过期，请在电脑本机控制台重新生成。');
+      let publicKey; try { publicKey = validateDevicePublicKey(body.publicKeySpki); } catch (err) { throw new HttpError(400, 'invalid_device_public_key', err.message); }
+      const codeHash = crypto.createHash('sha256').update('fufu-admin-pair-v1|' + code).digest('hex'); const now = Date.now();
+      const admin = store.getDefaultAdmin(); if (!admin || admin.role !== 'admin' || admin.disabled_at) throw new HttpError(409, 'admin_unavailable', '没有可配对的唯一管理员账户。');
+      if (!store.consumeAdminPairing(codeHash, now)) throw new HttpError(400, 'admin_pairing_invalid', '配对码无效、已使用或已过期，请在电脑本机控制台重新生成。');
+      const id = generateCredentialId(); const name = cleanText(body.name, 40) || '管理员可信手机';
+      try { store.createAdminTrustedCredential({ id, accountId: admin.id, name, publicKeySpki: publicKey.base64, now }); }
+      catch (err) { throw new HttpError(500, 'admin_pairing_failed', '配对码已验证，但保存设备公钥失败，请重新生成配对码。'); }
+      // 第一次成功配对即持久启用严格模式：此后管理员网页/手机只能用可信设备签名登录，普通成员仍用密码。
+      // 升级后尚未配对的旧实例保持兼容，不会因更新立刻锁死；电脑本机控制台始终可用管理密钥配对/撤销恢复。
+      store.setSetting('admin_trusted_only', '1', now); adminTrustedOnly = true;
+      try { store.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_single_admin ON accounts(role) WHERE role = 'admin'"); } catch (err) { logError('[fufu] could not create single-admin index after pairing:', err?.message || err); }
+      store.addEvent({ type: 'admin.device_paired', level: 'warn', message: `管理员可信设备「${name}」已通过一次性配对码登记公钥；管理员可信设备登录模式已启用`, data: { credentialId: id, accountId: admin.id, publicKeySha256: publicKey.sha256, adminTrustedOnly: true } });
+      return sendJson(res, 200, { ok: true, credentialId: id, accountId: admin.id, name, algorithm: 'ECDSA-P256-SHA256', publicKeySha256: publicKey.sha256, adminTrustedOnly: true });
+    }
+
+    if (pathname === '/api/auth/admin-device/challenge' && method === 'POST') {
+      consumeBucket('admin-device-challenge', ip, 60, 5 * 60_000);
+      const body = await readJson(req, 4096); const credentialId = String(body.credentialId || '').slice(0, 80);
+      const credential = store.getAdminTrustedCredential(credentialId); const account = credential ? store.getAccount(credential.account_id) : null;
+      if (!credential || credential.revoked_at || !account || account.role !== 'admin' || account.disabled_at) throw new HttpError(401, 'admin_device_rejected', '管理员可信设备未获批准或已被撤销，请在电脑本机重新配对。');
+      const now = Date.now(); const id = randomId('ch', 10); const nonce = generateChallengeNonce(); const expiresAt = now + DEVICE_CHALLENGE_TTL_MS;
+      store.pruneAdminChallenges(now); store.createAdminChallenge({ id, credentialId, accountId: account.id, nonce, expiresAt, now });
+      const payload = deviceChallengePayload({ challengeId: id, nonce, accountId: account.id, credentialId, expiresAt });
+      return sendJson(res, 200, { ok: true, challengeId: id, payloadBase64: payload.toString('base64'), expiresAt });
+    }
+
+    if (pathname === '/api/auth/admin-device/verify' && method === 'POST') {
+      consumeBucket('admin-device-verify', ip, 30, 5 * 60_000);
+      const body = await readJson(req, 8192); const challengeId = String(body.challengeId || '').slice(0, 80); const signature = String(body.signature || '').slice(0, 2048);
+      const challenge = store.getAdminChallenge(challengeId); const now = Date.now();
+      if (!challenge || challenge.used_at || challenge.expires_at < now) throw new HttpError(401, 'admin_device_challenge_invalid', '登录挑战已过期或已使用，请重新验证。');
+      consumeBucket('admin-device-credential', challenge.credential_id, 20, 5 * 60_000);
+      const credential = store.getAdminTrustedCredential(challenge.credential_id); const account = store.getAccount(challenge.account_id);
+      if (!credential || credential.revoked_at || credential.account_id !== challenge.account_id || !account || account.role !== 'admin' || account.disabled_at) throw new HttpError(401, 'admin_device_rejected', '管理员可信设备未获批准或已被撤销，请在电脑本机重新配对。');
+      const payload = deviceChallengePayload({ challengeId: challenge.id, nonce: challenge.nonce, accountId: challenge.account_id, credentialId: challenge.credential_id, expiresAt: challenge.expires_at });
+      if (!verifyDeviceSignature(credential.public_key_spki, payload, signature)) { store.addEvent({ type: 'admin.device_signature_failed', level: 'warn', message: `管理员可信设备「${credential.name}」登录签名验证失败`, data: { credentialId: credential.id } }); throw new HttpError(401, 'admin_device_signature_invalid', '可信设备签名验证失败，请重试或重新配对。'); }
+      if (!store.consumeAdminChallenge(challenge.id, now)) throw new HttpError(401, 'admin_device_challenge_invalid', '登录挑战已使用，请重新验证。');
+      store.touchAdminTrustedCredential(credential.id, now);
+      const deviceId = randomId('dev', 6); const token = crypto.randomBytes(32).toString('base64url'); const expiresAt = now + 30 * 24 * 60 * 60_000;
+      store.createDevice({ id: deviceId, name: `${credential.name} · 可信设备`, tokenHash: hashToken(token), now, accountId: account.id, adminCredentialId: credential.id, expiresAt });
+      store.setAccountLastLogin(account.id, now); const updated = store.getAccount(account.id);
+      store.addEvent({ ts: now, deviceId, type: 'admin.device_login', level: 'info', message: `管理员「${account.username}」通过已批准可信设备「${credential.name}」签名登录`, data: { accountId: account.id, credentialId: credential.id } });
+      return sendJson(res, 200, { ok: true, authMethod: 'admin-trusted-device', token, expiresAt, account: publicAccount(updated), device: { id: deviceId, name: credential.name, createdAt: now }, serverName: config.serverName, version: VERSION });
+    }
+
     if (pathname === '/api/auth/login' && method === 'POST') {
       const body = await readJson(req, 8192);
       const rawUsername = String(body.username ?? '').normalize('NFKC').trim().toLowerCase();
@@ -514,6 +581,11 @@ export function createGateway(options = {}) {
       try { account = rawUsername ? store.getAccountByUsernameNorm(normalizeUsername(body.username).usernameNorm) : null; } catch { account = null; }
       const ok = !!account && !account.disabled_at && verifyPassword(String(body.password ?? ''), account.password_hash);
       if (!ok) { failLogin(); throw new HttpError(401, 'invalid_credentials', '用户名或密码错误。'); }
+      if (adminTrustedOnly && account.role === 'admin') {
+        // v0.8 高安全模式：管理员不再接受密码/TOTP 网页登录，只能用已配对手机的 Keystore 私钥签名挑战。
+        // 普通成员仍走既有密码（可选 TOTP）流程；本机桌面管理控制台使用独立管理密钥，用于配对/恢复。
+        throw new HttpError(403, 'admin_trusted_device_required', '管理员账户只允许已批准的可信手机登录，不再依赖密码或 TOTP。请在电脑本机控制台打开「管理员可信设备」生成一次性配对码，并用新版安卓 App 绑定。');
+      }
       if (account.totp_enabled_at) {
         const supplied = String(body.totpCode ?? '').trim();
         if (!supplied) { failLogin(); throw new HttpError(401, 'totp_required', '该账户已启用两步验证，请输入验证器 6 位验证码或恢复码。'); }
@@ -1137,6 +1209,33 @@ export function createGateway(options = {}) {
       return sendJson(res, 200, { ok: true });
     }
 
+    if (pathname === '/api/admin/admin-devices' && method === 'GET') {
+      const admin = store.getDefaultAdmin(); if (!admin) throw new HttpError(404, 'admin_not_found', '管理员账户不存在。');
+      const devices = store.listAdminTrustedCredentials(admin.id).map((c) => ({ id: c.id, name: c.name, algorithm: c.algorithm, createdAt: c.created_at, lastUsedAt: c.last_used_at || null, revokedAt: c.revoked_at || null, active: !c.revoked_at }));
+      return sendJson(res, 200, { devices, adminUsername: admin.username, adminTrustedOnly, policy: '管理员可信设备：手机保存不可导出私钥，服务器只存公钥；普通用户仍可用密码登录。' });
+    }
+    if (pathname === '/api/admin/admin-devices/pairing-codes' && method === 'POST') {
+      const body = await readJson(req, 2048); const admin = store.getDefaultAdmin(); if (!admin || admin.role !== 'admin' || admin.disabled_at) throw new HttpError(409, 'admin_unavailable', '没有可配对的管理员账户。');
+      const ttlMinutes = Math.max(1, Math.min(15, Math.floor(Number(body.ttlMinutes) || 5))); const now = Date.now();
+      const code = crypto.randomBytes(32).toString('base64url'); // 256 位一次性高熵码；数据库只存哈希。
+      const codeHash = crypto.createHash('sha256').update('fufu-admin-pair-v1|' + code).digest('hex'); const expiresAt = now + ttlMinutes * 60_000;
+      const nameHint = cleanText(body.nameHint, 40) || '';
+      store.createAdminPairing({ codeHash, accountId: admin.id, nameHint, expiresAt, now });
+      store.addEvent({ type: 'admin.pairing_code_created', level: 'warn', message: '电脑本机生成了管理员手机的一次性配对码', data: { expiresAt, ttlMinutes } });
+      let pairServerUrl = ''; try { pairServerUrl = publicBase(req).url || ''; } catch { pairServerUrl = config.publicUrl || env.PUBLIC_URL || ''; }
+      return sendJson(res, 200, { ok: true, code, expiresAt, ttlMinutes, nameHint, adminUsername: admin.username, serverUrl: pairServerUrl });
+    }
+    m = /^\/api\/admin\/admin-devices\/([A-Za-z0-9_]+)$/.exec(pathname);
+    if (m && method === 'DELETE') {
+      const admin = store.getDefaultAdmin(); if (!admin) throw new HttpError(404, 'admin_not_found', '管理员账户不存在。');
+      const now = Date.now(); const credential = store.getAdminTrustedCredential(m[1]);
+      if (!credential || credential.account_id !== admin.id) throw new HttpError(404, 'admin_device_not_found', '管理员可信设备不存在。');
+      if (!store.revokeAdminTrustedCredential(credential.id, admin.id, now)) throw new HttpError(400, 'admin_device_already_revoked', '该设备已经撤销。');
+      const revokedSessions = store.revokeSessionsForAdminCredential(credential.id, now);
+      store.addEvent({ type: 'admin.device_revoked', level: 'warn', message: `电脑本机撤销了管理员可信设备「${credential.name}」及其 ${revokedSessions} 个登录会话`, data: { credentialId: credential.id, revokedSessions } });
+      return sendJson(res, 200, { ok: true, revoked: true, revokedSessions });
+    }
+
     if (pathname === '/api/admin/accounts' && method === 'GET') {
       const accounts = store.listAccounts().map((row) => ({
         ...publicAccount(row),
@@ -1162,6 +1261,9 @@ export function createGateway(options = {}) {
       let role;
       if (body.role !== undefined) {
         if (!['admin', 'user'].includes(body.role)) throw new HttpError(400, 'invalid_role', '账户角色无效。');
+        if (adminTrustedOnly && body.role !== existing.role) {
+          throw new HttpError(403, 'single_admin_required', '唯一管理员模式不允许新增、提升或降级管理员；普通账户不能提权，管理员角色固定由初始唯一管理员保留。');
+        }
         role = body.role;
         if (existing.role === 'admin' && role !== 'admin' && existing.disabled_at === null && store.countActiveAdmins(existing.id) === 0) {
           throw new HttpError(400, 'last_admin', '至少需要保留一个可用的管理员账户。');

@@ -5,7 +5,7 @@ import { protectSecret, unprotectSecret } from './dpapi.mjs';
 
 export const APP_NAME = '芙芙';
 export const APP_ID = 'fufu-local-ai';
-export const VERSION = '0.7.1';
+export const VERSION = '0.8.0';
 export const DEFAULT_LOCAL_MODEL = 'local-model';
 export const DEFAULT_LOCAL_BASE = 'http://127.0.0.1:8080/v1';
 

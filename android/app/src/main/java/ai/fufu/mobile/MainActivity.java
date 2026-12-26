@@ -30,6 +30,8 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.JavascriptInterface;
+import android.util.Base64;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -45,11 +47,24 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.KeyStore;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.security.spec.ECGenParameterSpec;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import java.security.NoSuchProviderException;
+import java.security.InvalidAlgorithmParameterException;
+import java.security.ProviderException;
 import java.util.Locale;
 
 import org.json.JSONObject;
@@ -65,12 +80,15 @@ public class MainActivity extends Activity {
     private static final String PREFS = "fufu_mobile_prefs";
     private static final String KEY_SERVER = "server_url";
     private static final String REPO_URL = "https://github.com/JJJJJJJJaz/fufu-local-ai";
-    private static final String VERSION = "0.2.0";
+    private static final String VERSION = "0.3.0";
     private static final String KEY_SKIPPED_UPDATE_CODE = "skipped_update_version_code";
     private static final long UPDATE_CHECK_COOLDOWN_MS = 30_000L;
     private static final long UPDATE_LATER_COOLDOWN_MS = 30 * 60_000L;
     private static final long UPDATE_SUPPRESS_AFTER_INSTALL_LAUNCH_MS = 5 * 60_000L;
     private static final long MAX_UPDATE_APK_BYTES = 100L * 1024 * 1024;
+    private static final String KEY_ADMIN_CREDENTIAL_ID = "admin_trusted_credential_id";
+    private static final String KEY_ADMIN_KEY_STRONGBOX = "admin_trusted_key_strongbox";
+    private static final String ADMIN_KEY_ALIAS = "fufu_admin_device_v1";
 
     private WebView webView;
     private View setupView;
@@ -135,6 +153,110 @@ public class MainActivity extends Activity {
         return b;
     }
 
+    // ============================ 管理员可信设备：AndroidKeyStore（v0.8） ============================
+    // 私钥只存在 AndroidKeyStore，不导出、不写 App 文件、不上传。服务端只得到 SPKI 公钥与 DER 签名。
+    private synchronized KeyPair getOrCreateAdminDeviceKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore"); ks.load(null);
+        if (ks.containsAlias(ADMIN_KEY_ALIAS)) {
+            java.security.Key existing = ks.getKey(ADMIN_KEY_ALIAS, null);
+            if (existing instanceof PrivateKey && ks.getCertificate(ADMIN_KEY_ALIAS) != null) {
+                return new KeyPair(ks.getCertificate(ADMIN_KEY_ALIAS).getPublicKey(), (PrivateKey) existing);
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                KeyPairGenerator strong = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore");
+                KeyGenParameterSpec.Builder sb = new KeyGenParameterSpec.Builder(ADMIN_KEY_ALIAS, KeyProperties.PURPOSE_SIGN)
+                    .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
+                    .setDigests(KeyProperties.DIGEST_SHA256)
+                    .setUserAuthenticationRequired(false);
+                try { sb.setIsStrongBoxBacked(true); } catch (Throwable ignored) { /* 厂商实现不支持时退回普通 Keystore */ }
+                try {
+                    strong.initialize(sb.build());
+                    KeyPair kp = strong.generateKeyPair();
+                    prefs.edit().putBoolean(KEY_ADMIN_KEY_STRONGBOX, true).apply();
+                    return kp;
+                } catch (ProviderException | InvalidAlgorithmParameterException strongUnavailable) { /* fall through to normal AndroidKeyStore */ }
+            } catch (Exception ignored) { /* fallback below */ }
+        }
+        KeyPairGenerator normal = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore");
+        normal.initialize(new KeyGenParameterSpec.Builder(ADMIN_KEY_ALIAS, KeyProperties.PURPOSE_SIGN)
+            .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
+            .setDigests(KeyProperties.DIGEST_SHA256)
+            .setUserAuthenticationRequired(false).build());
+        KeyPair kp = normal.generateKeyPair();
+        prefs.edit().putBoolean(KEY_ADMIN_KEY_STRONGBOX, false).apply();
+        return kp;
+    }
+
+    public final class FufuNativeBridge {
+        @JavascriptInterface public String getCredentialId() { return prefs.getString(KEY_ADMIN_CREDENTIAL_ID, ""); }
+        @JavascriptInterface public String getPublicKeySpki() {
+            try { return Base64.encodeToString(getOrCreateAdminDeviceKey().getPublic().getEncoded(), Base64.NO_WRAP); } catch (Throwable e) { return ""; }
+        }
+        @JavascriptInterface public String signBase64(String payloadBase64) {
+            try {
+                byte[] data = Base64.decode(payloadBase64, Base64.DEFAULT);
+                Signature signer = Signature.getInstance("SHA256withECDSA");
+                signer.initSign(getOrCreateAdminDeviceKey().getPrivate()); signer.update(data);
+                return Base64.encodeToString(signer.sign(), Base64.NO_WRAP);
+            } catch (Throwable e) { return ""; }
+        }
+        @JavascriptInterface public String getKeyProtection() { return prefs.getBoolean(KEY_ADMIN_KEY_STRONGBOX, false) ? "AndroidKeyStore StrongBox 请求已成功" : "AndroidKeyStore（未确认 StrongBox）"; }
+        @JavascriptInterface public void openAdminPairingDialog() { runOnUiThread(new Runnable() { @Override public void run() { openAdminPairingDialogNative(); } }); }
+    }
+
+    private String readConnectionText(HttpURLConnection conn) throws Exception {
+        InputStream stream; try { stream = conn.getInputStream(); } catch (IOException e) { stream = conn.getErrorStream(); }
+        if (stream == null) return "";
+        try { return new String(readAll(stream), StandardCharsets.UTF_8); } finally { stream.close(); }
+    }
+    private byte[] readAll(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(); byte[] buf = new byte[8192]; int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        return out.toByteArray();
+    }
+
+    private void pairAdminDeviceNative(String raw) {
+        final String value = raw == null ? "" : raw.trim();
+        final String server = currentServer == null ? "" : currentServer.trim();
+        if (server.isEmpty()) { android.widget.Toast.makeText(this, "请先配置并连接你的电脑服务器", android.widget.Toast.LENGTH_LONG).show(); return; }
+        android.widget.Toast.makeText(this, "正在生成设备密钥并配对…", android.widget.Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() { @Override public void run() {
+            String message;
+            try {
+                String code = value;
+                if (value.startsWith("fufu://")) { Uri link = Uri.parse(value); code = link.getQueryParameter("code"); }
+                if (code == null || code.trim().isEmpty()) throw new Exception("配对内容为空，请粘贴电脑控制台复制的 fufu:// 内容或配对码");
+                String publicKey = Base64.encodeToString(getOrCreateAdminDeviceKey().getPublic().getEncoded(), Base64.NO_WRAP);
+                JSONObject body = new JSONObject(); body.put("code", code.trim()); body.put("name", "管理员可信手机"); body.put("publicKeySpki", publicKey);
+                HttpURLConnection conn = (HttpURLConnection) new URL(server + "/api/auth/admin-device/pair").openConnection();
+                conn.setRequestMethod("POST"); conn.setConnectTimeout(12000); conn.setReadTimeout(15000); conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8); try (OutputStream out = conn.getOutputStream()) { out.write(bytes); }
+                String response = readConnectionText(conn); int status = conn.getResponseCode(); conn.disconnect();
+                JSONObject json = new JSONObject(response);
+                if (status != 200 || !json.optBoolean("ok", false)) throw new Exception(json.optJSONObject("error") != null ? json.getJSONObject("error").optString("message", "配对失败") : "配对失败");
+                String credentialId = json.getString("credentialId");
+                prefs.edit().putString(KEY_ADMIN_CREDENTIAL_ID, credentialId).apply();
+                message = "管理员可信手机已绑定。下次打开可直接用本机密钥登录。";
+            } catch (Exception e) { message = "配对未完成：" + (e.getMessage() == null ? e.toString() : e.getMessage()); }
+            final String shown = message; runOnUiThread(new Runnable() { @Override public void run() { android.widget.Toast.makeText(MainActivity.this, shown, android.widget.Toast.LENGTH_LONG).show(); } });
+        } }).start();
+    }
+
+    private void openAdminPairingDialogNative() {
+        EditText input = new EditText(this); input.setHint("粘贴 fufu://admin-pair?... 或一次性配对码"); input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI); input.setSingleLine(false);
+        new AlertDialog.Builder(this).setTitle("绑定管理员可信手机").setMessage("在电脑芙芙控制台「管理员可信手机」生成配对码，用手机相机扫描二维码打开本 App，或复制配对内容粘贴到这里。每码只能使用一次。").setView(input).setNegativeButton("取消", null).setPositiveButton("配对", new android.content.DialogInterface.OnClickListener() { @Override public void onClick(android.content.DialogInterface dialog, int which) { pairAdminDeviceNative(input.getText().toString()); } }).show();
+    }
+
+    private void handleAdminPairingIntent(Intent intent) {
+        if (intent == null) return; Uri data = intent.getData();
+        if (data != null && "fufu".equalsIgnoreCase(data.getScheme()) && "admin-pair".equalsIgnoreCase(data.getHost())) { final String raw = data.toString(); runOnUiThread(new Runnable() { @Override public void run() { pairAdminDeviceNative(raw); } }); }
+    }
+
+    @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); handleAdminPairingIntent(intent); }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -179,6 +301,11 @@ public class MainActivity extends Activity {
         refresh.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { onRefreshPressed(); } });
         toolbar.addView(refresh);
 
+        TextView bind = textView("绑定", 13f, getColor(R.color.fufu_soft), Typeface.NORMAL);
+        bind.setGravity(Gravity.CENTER); bind.setClickable(true); bind.setFocusable(true); bind.setBackgroundResource(R.drawable.bg_button_ghost); pad(bind, 11, 8, 11, 8);
+        bind.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { openAdminPairingDialogNative(); } });
+        toolbar.addView(bind);
+
         TextView serverBtn = textView(getString(R.string.toolbar_server), 13f, getColor(R.color.fufu_cyan_strong), Typeface.BOLD);
         serverBtn.setGravity(Gravity.CENTER);
         serverBtn.setClickable(true);
@@ -220,6 +347,7 @@ public class MainActivity extends Activity {
         s.setUserAgentString(s.getUserAgentString() + " FufuAndroid/" + VERSION);
         CookieManager.getInstance().setAcceptCookie(true);
         webView.setWebViewClient(new FufuWebViewClient());
+        webView.addJavascriptInterface(new FufuNativeBridge(), "FufuNative");
         webView.setWebChromeClient(new WebChromeClient() {
             @Override public void onProgressChanged(WebView view, int newProgress) {
                 progress.setProgress(newProgress);
@@ -242,6 +370,7 @@ public class MainActivity extends Activity {
         } else {
             serverInput.setText(normalized);
             loadServer(normalized);
+            handleAdminPairingIntent(getIntent());
         }
     }
 
