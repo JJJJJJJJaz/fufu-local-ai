@@ -8,7 +8,7 @@
 |---|---|
 | 产品名称 | **芙芙**（Fufu） |
 | 桌面入口 / 安装包名称 | **芙芙启动器** |
-| 版本 | `v0.8.3` 补齐抽屉明显设置入口（桌面/网关/前端 0.8.3；Android壳 0.3.2/versionCode6；Android 壳 0.2.0/versionCode 3；Windows 未做 Authenticode，APK 用项目自有密钥签名） |
+| 版本 | `v0.8.4` 左边缘右滑打开抽屉（桌面/网关/前端 0.8.4；Android壳 0.3.3/versionCode7；Android 壳 0.2.0/versionCode 3；Windows 未做 Authenticode，APK 用项目自有密钥签名） |
 | 作者 / 版权人 | GitHub 账号 **JJJJJJJJaz** |
 | 官方仓库 | https://github.com/JJJJJJJJaz/fufu-local-ai |
 | 许可 | GNU AGPL-3.0-or-later + 商业双许可；见 [LICENSE](LICENSE)、[COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)、[CLA.md](CLA.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。v0.1.2 及更早版本保留其原许可 |
@@ -205,3 +205,4 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 - v0.8.1：手机设置「手机应用更新」显示原生壳版本，`FufuNative.checkForUpdatesNow/getAppVersion`调用原生手动检查（绕过冷却/忽略版本；新版下载校验SHA256由系统安装器确认，最新/离线明确反馈；浏览器/PWA只查清单）。聊天后台继续生成：新前端带 `X-Fufu-Background:1`，server `activeGenerations` Map 管理任务；带标记的SSE断开不中止上游，完整持久化，显式 `/api/chat/stop` 先中止上游保留部分；GET会话详情带 `activeGeneration`，前端 stream_background 提示/前台轮询恢复同步；新对话停止用真实服务器id。测试 background-generation1项、browser主41、trusted模拟3通过；Android0.3.1 code5实际编译签名632351字节 SHA256 56e315580b5e23bacb02a8c7781393f1fc4bffdc0de0c120e8929da04ba70db0；仍未连接真机，系统安装器/后台回收恢复/Keystore真机互操作待用户手机验收。限制：电脑休眠/关机/网关重启会中断，不自动续跑。
 - v0.8.2：按用户截图确认移除 Android MainActivity 原生 toolbar（品牌Logo/标题/副标/刷新/绑定/服务器），保留系统状态栏与 root.fitsSystemWindows、保留下方网页头部/抽屉、不启用沉浸隐藏。FufuNativeBridge新增 openServerSettings/reloadFromServer 按需调用原生；手机设置新增「连接与服务器」原生组（当前电脑、网关、连接状态、刷新/切换服务器）与仅原生管理员可见「管理员可信手机」绑定/重新配对按钮；关于芙芙从抽屉迁入设置「更新与关于」并保留检查更新/版本。Android壳0.3.2/code6实际编译签名632350字节 SHA256 56a4155b524505ce8c0b91103a70a3394f69a5f5f593e27f5ace243d53a66108；Chrome主回归41项及可信设备模拟3项通过；无真机像素验收，不虚称硬件认证/审计。
 - v0.8.3：修复v0.8.2遗漏抽屉设置按钮。public/index.html #drawerSettingsBtn 位于.drawer-links顶部，齿轮行「设置」；app.js点击openSheet('settings')关闭抽屉打开设置。Chrome主回归42项通过（新增实际点击抽屉设置断言），关于仍在设置内。Android壳沿用0.3.2/code6；只需桌面更新0.8.3。
+- v0.8.4：app.js新增installDrawerGestures可信单指触摸：左边缘34CSSpx内向右滑打开、抽屉内向左滑关闭、纵向意图取消不误触；保留三横线按钮。Android MainActivity updateDrawerGestureExclusion在API29+为WebView左侧34dp设置系统手势排除矩形，解决左边缘被系统返回抢占；仍保留系统状态栏、无原生旧顶栏。Chrome主回归44项通过含CDP Input.dispatchTouchEvent真实打开/关闭/纵向不误触。Android0.3.3/code7实际编译签名632351字节 SHA256 7dff82f5903f680f22e5dc2e29dc5e04813884e0d028cc9bd189479ce0294c0d；无真机，ROM手势排除实际效果待验收。

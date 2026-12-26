@@ -11,7 +11,7 @@ const LS = {
   hidden: 'jinshan.hidden.v1',
   settings: 'jinshan.settings.v1'
 };
-const VERSION = '0.8.3';
+const VERSION = '0.8.4';
 
 const state = {
   token: localStorage.getItem(LS.token) || '',
@@ -733,6 +733,53 @@ function closeDrawer() {
   els.drawer.classList.remove('open');
   els.drawer.setAttribute('aria-hidden', 'true');
   els.drawerOverlay.hidden = true;
+  els.drawer.style.removeProperty('--drawer-drag');
+}
+// 手机左侧抽屉：从屏幕左边缘向右滑打开；打开后可从抽屉内向左滑关闭。只处理单指、水平意图明确的手势，不抢垂直滚动。
+const drawerSwipe = { active: false, mode: '', startX: 0, startY: 0, lastX: 0, lastY: 0, startedAt: 0, decision: '' };
+function resetDrawerSwipe() { drawerSwipe.active = false; drawerSwipe.mode = ''; drawerSwipe.decision = ''; }
+function canOpenDrawerBySwipe() {
+  if (els.drawer.classList.contains('open') || !state.booted) return false;
+  if (!els.sheetOverlay.hidden) return false;
+  const app = document.getElementById('appShell');
+  return !!app && !app.hidden;
+}
+function installDrawerGestures() {
+  const EDGE_ZONE = 34; // CSS px；原生侧同时向 Android 申请左边缘系统返回手势排除区（见 MainActivity）。
+  document.addEventListener('touchstart', (event) => {
+    if (event.touches.length !== 1 || !event.isTrusted) return;
+    const touch = event.touches[0]; resetDrawerSwipe();
+    if (els.drawer.classList.contains('open')) {
+      if (!event.target?.closest?.('#drawer')) return;
+      drawerSwipe.mode = 'close';
+    } else {
+      if (touch.clientX > EDGE_ZONE || !canOpenDrawerBySwipe()) return;
+      drawerSwipe.mode = 'open';
+    }
+    Object.assign(drawerSwipe, { active: true, startX: touch.clientX, startY: touch.clientY, lastX: touch.clientX, lastY: touch.clientY, startedAt: Date.now() });
+  }, { passive: true });
+  document.addEventListener('touchmove', (event) => {
+    if (!drawerSwipe.active || event.touches.length !== 1) return;
+    const touch = event.touches[0]; const dx = touch.clientX - drawerSwipe.startX; const dy = touch.clientY - drawerSwipe.startY;
+    if (!drawerSwipe.decision) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
+      if (Math.abs(dy) > Math.abs(dx) * 0.85) { resetDrawerSwipe(); return; }
+      if (drawerSwipe.mode === 'open' ? dx > 0 : dx < 0) drawerSwipe.decision = drawerSwipe.mode; else { resetDrawerSwipe(); return; }
+    }
+    if (event.cancelable) event.preventDefault(); // 手势已判定为抽屉横向滑动，避免页面同时横向拖动/文本选择。
+    drawerSwipe.lastX = touch.clientX; drawerSwipe.lastY = touch.clientY;
+  }, { passive: false });
+  const finish = () => {
+    if (!drawerSwipe.active) return;
+    const dx = drawerSwipe.lastX - drawerSwipe.startX; const dy = drawerSwipe.lastY - drawerSwipe.startY;
+    const elapsed = Math.max(1, Date.now() - drawerSwipe.startedAt); const velocity = Math.abs(dx) / elapsed;
+    const horizontal = Math.abs(dx) >= Math.max(54, Math.abs(dy) * 1.15);
+    if (drawerSwipe.decision === 'open' && horizontal && (dx >= 64 || (dx >= 42 && velocity >= 0.45))) openDrawer();
+    else if (drawerSwipe.decision === 'close' && horizontal && (dx <= -48 || (dx <= -28 && velocity >= 0.5))) closeDrawer();
+    resetDrawerSwipe();
+  };
+  document.addEventListener('touchend', finish, { passive: true });
+  document.addEventListener('touchcancel', resetDrawerSwipe, { passive: true });
 }
 function hideConversationLocally(id) {
   const idx = state.conversations.findIndex((c) => c.id === id);
@@ -1631,6 +1678,7 @@ function bindEvents() {
   els.menuBtn.addEventListener('click', openDrawer);
   els.drawerClose.addEventListener('click', closeDrawer);
   els.drawerOverlay.addEventListener('click', closeDrawer);
+  installDrawerGestures();
   els.newBtn.addEventListener('click', startNewChat);
   els.drawerNewBtn.addEventListener('click', startNewChat);
   const updateVersionLabel = document.getElementById('nativeAppVersion');

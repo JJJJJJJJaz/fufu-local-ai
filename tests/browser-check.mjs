@@ -326,6 +326,24 @@ async function run() {
   await ph.screenshot(path.join(SHOTS, '10-phone-welcome-dark.png'));
   step('设置面板显示绑定信息，切换深色主题正常');
 
+  // 手机左边缘右滑应为可信触摸手势打开抽屉；从抽屉内向左滑可关闭；左边缘纵向滚动不能误开。
+  const touch = async (type, points) => phoneChrome.session.send('Input.dispatchTouchEvent', { type, touchPoints: points });
+  await touch('touchStart', [{ x: 6, y: 400, id: 1 }]);
+  for (const y of [414, 432, 450]) { await touch('touchMove', [{ x: 8, y, id: 1 }]); await sleep(22); }
+  await touch('touchEnd', []);
+  await sleep(120);
+  assert.equal(await sleep(200).then(() => evaluate(`document.getElementById('drawer').classList.contains('open')`)), false, '左边缘纵向滚动不应误开抽屉');
+  await touch('touchStart', [{ x: 6, y: 420, id: 1 }]);
+  for (const x of [18, 36, 58, 82]) { await touch('touchMove', [{ x, y: 421, id: 1 }]); await sleep(22); }
+  await touch('touchEnd', []);
+  await ph.waitFor(`document.getElementById('drawer').classList.contains('open') && document.getElementById('drawer').getAttribute('aria-hidden') === 'false'`, { timeout: 4000, label: 'swipe right from left screen edge opens drawer' });
+  step('手机从屏幕左边缘向右滑打开左侧抽屉；左边缘纵向滚动不误触');
+  await touch('touchStart', [{ x: 285, y: 420, id: 1 }]);
+  for (const x of [260, 230, 200, 170]) { await touch('touchMove', [{ x, y: 421, id: 1 }]); await sleep(22); }
+  await touch('touchEnd', []);
+  await ph.waitFor(`!document.getElementById('drawer').classList.contains('open') && document.getElementById('drawer').getAttribute('aria-hidden') === 'true'`, { timeout: 4000, label: 'swipe left inside drawer closes it' });
+  step('抽屉打开后从抽屉内向左滑可关闭，遮罩与无障碍状态同步复位');
+
   // 关于芙芙不再放左侧抽屉；从抽屉进入设置后再打开关于。
   await evaluate(`document.getElementById('menuBtn').click()`);
   await ph.waitFor(`document.getElementById('drawer').classList.contains('open')`, { label: 'drawer opens for about' });
@@ -338,8 +356,8 @@ async function run() {
   await evaluate(`document.getElementById('aboutBtn').click()`);
   await ph.waitFor(`!document.getElementById('aboutSheet').hidden`, { label: 'phone about sheet opens from settings' });
   const aboutPhone = await evaluate(`({ text: document.getElementById('aboutSheet').textContent, ver: document.getElementById('aboutVersion').textContent, detail: document.getElementById('aboutVersionDetail').textContent })`);
-  assert.equal(aboutPhone.ver, 'v0.8.3');
-  assert.equal(aboutPhone.detail, '0.8.3');
+  assert.equal(aboutPhone.ver, 'v0.8.4');
+  assert.equal(aboutPhone.detail, '0.8.4');
   for (const kw of ['上下文自动压缩', '你的对话在哪里', 'qrcode-generator', '你的问题，由你自己的电脑回答']) assert.ok(aboutPhone.text.includes(kw), `手机关于页缺少：${kw}`);
   await sleep(350);
   await ph.screenshot(path.join(SHOTS, '19-phone-about.png'));
@@ -581,7 +599,7 @@ async function run() {
   assert.equal(await ae(`!!document.querySelector('.side-nav .nav-item[data-view="about"]')`), true);
   await ae(`document.querySelector('.nav-item[data-view="about"]').click()`);
   await ad.waitFor(`!!document.querySelector('.about-page') && document.getElementById('sectionTitle').textContent === '关于芙芙'`, { label: 'admin about page' });
-  assert.equal(await ae(`document.querySelector('.about-hero-main h2').textContent.replace(/\\s+/g, ' ').trim()`), '芙芙 v0.8.3');
+  assert.equal(await ae(`document.querySelector('.about-hero-main h2').textContent.replace(/\\s+/g, ' ').trim()`), '芙芙 v0.8.4');
   const aboutAdmin = await ae(`document.querySelector('.about-page').textContent`);
   for (const kw of ['隐私与信任边界', '上下文自动压缩', 'qrcode-generator', '自动回退为只保留最近原文', '它是什么']) assert.ok(aboutAdmin.includes(kw), `电脑关于页缺少：${kw}`);
   await sleep(350);

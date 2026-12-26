@@ -80,7 +80,7 @@ public class MainActivity extends Activity {
     private static final String PREFS = "fufu_mobile_prefs";
     private static final String KEY_SERVER = "server_url";
     private static final String REPO_URL = "https://github.com/JJJJJJJJaz/fufu-local-ai";
-    private static final String VERSION = "0.3.2";
+    private static final String VERSION = "0.3.3";
     private static final String KEY_SKIPPED_UPDATE_CODE = "skipped_update_version_code";
     private static final long UPDATE_CHECK_COOLDOWN_MS = 30_000L;
     private static final long UPDATE_LATER_COOLDOWN_MS = 30 * 60_000L;
@@ -316,6 +316,10 @@ public class MainActivity extends Activity {
             }
         });
         content.addView(webView);
+        webView.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int left, int top, int right, int bottom, int oldLeft, int oldTop, int oldRight, int oldBottom) { updateDrawerGestureExclusion(); }
+        });
+        webView.post(new Runnable() { @Override public void run() { updateDrawerGestureExclusion(); } });
 
         setupView = buildSetupView();
         content.addView(setupView);
@@ -333,6 +337,14 @@ public class MainActivity extends Activity {
             loadServer(normalized);
             handleAdminPairingIntent(getIntent());
         }
+    }
+
+    /** Android 10+ 手势返回会抢占屏幕左边缘；为网页抽屉保留窄的左侧滑动识别区，右边缘/按钮/系统返回键仍可返回。 */
+    private void updateDrawerGestureExclusion() {
+        if (Build.VERSION.SDK_INT < 29 || webView == null) return;
+        int width = webView.getWidth(); int height = webView.getHeight(); if (width <= 0 || height <= 0) return;
+        int edge = Math.min(width, (int) Math.ceil(34f * getResources().getDisplayMetrics().density));
+        try { webView.setSystemGestureExclusionRects(java.util.Collections.singletonList(new android.graphics.Rect(0, 0, edge, height))); } catch (Throwable ignored) { /* 个别ROM不支持排除时仍保留三横线按钮 */ }
     }
 
     private View buildSetupView() {
