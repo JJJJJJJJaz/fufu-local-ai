@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -91,6 +92,29 @@ async function main() {
   const nodeLicense = path.join(path.dirname(process.execPath), 'LICENSE');
   if (fs.existsSync(nodeLicense)) fs.copyFileSync(nodeLicense, path.join(nodeDir, 'LICENSE'));
   log('bundled node runtime', process.version, fs.statSync(process.execPath).size, 'bytes');
+  // 可选：将与之配套、已签名的 Android APK 一起打入桌面应用；网关启动时会自动发布到手机 OTA 仓库。
+  if (args['mobile-apk']) {
+    const apkPath = path.resolve(args['mobile-apk']);
+    const infoPath = path.resolve(args['mobile-info'] || path.join(path.dirname(apkPath), 'android-build-info.json'));
+    need(apkPath, '找不到 --mobile-apk 指定的 APK。'); need(infoPath, '找不到 APK 对应的 android-build-info.json。');
+    const info = JSON.parse(fs.readFileSync(infoPath, 'utf8'));
+    const apkBytes = fs.readFileSync(apkPath);
+    const apkSha = crypto.createHash('sha256').update(apkBytes).digest('hex');
+    if (info.package !== 'ai.fufu.mobile' || info.signed !== true) throw new Error('配套 APK 构建信息必须为已签名的 ai.fufu.mobile。');
+    if (apkSha !== info.sha256 || apkBytes.length !== Number(info.bytes)) throw new Error('配套 APK 与构建信息大小/SHA-256 不一致，拒绝打包。');
+    const artifact = String(info.artifact || `Fufu-Mobile-${info.version}.apk`);
+    if (!/^[A-Za-z0-9._-]+\.apk$/.test(artifact) || artifact.includes('..')) throw new Error('APK artifact 文件名无效。');
+    const mobileDir = path.join(appDir, 'mobile');
+    fs.mkdirSync(mobileDir, { recursive: true });
+    fs.copyFileSync(apkPath, path.join(mobileDir, artifact));
+    const release = {
+      schema: 1, package: info.package, versionCode: Number(info.versionCode), versionName: String(info.version || info.versionName),
+      apkSha256: apkSha, apkSize: apkBytes.length, artifact, desktopVersion: VERSION,
+      notes: String(args['mobile-notes'] || info.notes || '').slice(0, 4000), publishedAt: new Date().toISOString()
+    };
+    fs.writeFileSync(path.join(mobileDir, 'release.json'), JSON.stringify(release, null, 2) + '\n', 'utf8');
+    log('bundled compatible Android APK', artifact, apkBytes.length, 'bytes sha256=' + apkSha);
+  }
   log('bundled gateway code + desktop shell');
 
   // C# 工具链（Windows 内置 .NET Framework 4 csc）

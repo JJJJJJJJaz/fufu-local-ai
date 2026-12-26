@@ -14,6 +14,7 @@ import {
   fallbackTrimMessages, generateMemorySummary
 } from './src/memory.mjs';
 import { protectSecret, unprotectSecret, isProtectedSecret } from './src/dpapi.mjs';
+import { readMobileUpdate, syncBundledMobileUpdate, mobileUpdatePaths } from './src/mobile-update.mjs';
 import {
   normalizeUsername, validatePassword, hashPassword, verifyPassword,
   generateInviteCode, normalizeInviteCode, formatInviteCode, publicAccount
@@ -182,6 +183,8 @@ export function createGateway(options = {}) {
   const logger = options.logger || console;
   const staticDir = options.staticDir || PUBLIC_DIR;
   const config = new ConfigStore(dataDir, env);
+  // 新桌面安装包若自带更新的配套手机 APK，启动时自动发布到数据目录的更新仓库。
+  try { syncBundledMobileUpdate(dataDir, path.join(ROOT, 'mobile'), logger); } catch (err) { logger.warn?.('[fufu] mobile update sync failed:', err?.message || err); }
   // 控制台管理密钥：本地控制台与 /api/admin/* 都需要它。与模型 API Key 完全独立，
   // 即使 Funnel 的公网入口被访问，也不能借此读取日志、生成配对码或修改模型。
   const suppliedAdminToken = String(options.adminToken || env.ADMIN_TOKEN || '').trim();
@@ -336,6 +339,35 @@ export function createGateway(options = {}) {
 
     if (pathname === '/api/ping' && method === 'GET') {
       return sendJson(res, 200, { ok: true, app: APP_ID, version: VERSION, serverName: config.serverName, time: Date.now() });
+    }
+
+    // Android 原生壳的配套版本清单与 APK 下载：不含账户数据、无需登录，便于应用启动时先检查更新。
+    if (pathname === '/api/mobile/update' && method === 'GET') {
+      const update = readMobileUpdate(dataDir);
+      return sendJson(res, 200, {
+        ok: true,
+        serverVersion: VERSION,
+        update: update ? { ...update, apkUrl: '/api/mobile/apk' } : null
+      });
+    }
+    if (pathname === '/api/mobile/apk' && (method === 'GET' || method === 'HEAD')) {
+      const update = readMobileUpdate(dataDir);
+      if (!update) throw new HttpError(404, 'mobile_update_unavailable', '电脑端还没有发布手机端更新包。');
+      const { apk } = mobileUpdatePaths(dataDir);
+      const st = fs.statSync(apk);
+      res.writeHead(200, baseHeaders({
+        'Content-Type': 'application/vnd.android.package-archive',
+        'Content-Length': st.size,
+        'Content-Disposition': `attachment; filename="${update.artifact}"`,
+        'Cache-Control': 'no-store',
+        'ETag': `"${update.apkSha256}"`,
+        'X-Fufu-Apk-Sha256': update.apkSha256
+      }));
+      if (method === 'HEAD') { res.end(); return; }
+      const stream = fs.createReadStream(apk);
+      stream.on('error', (err) => { logger.error?.('[fufu] mobile APK stream error:', err?.message || err); res.destroy(err); });
+      stream.pipe(res);
+      return;
     }
 
     if (pathname === '/api/auth/register' && method === 'POST') {

@@ -2,15 +2,19 @@ package ai.fufu.mobile;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.ProgressDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
+import android.content.pm.PackageInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -36,8 +40,19 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.net.http.SslError;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
 import java.net.URI;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Locale;
+
+import org.json.JSONObject;
 
 /**
  * 芙芙 · Android 原生 WebView 壳。
@@ -50,7 +65,12 @@ public class MainActivity extends Activity {
     private static final String PREFS = "fufu_mobile_prefs";
     private static final String KEY_SERVER = "server_url";
     private static final String REPO_URL = "https://github.com/JJJJJJJJaz/fufu-local-ai";
-    private static final String VERSION = "0.1.0";
+    private static final String VERSION = "0.1.1";
+    private static final String KEY_SKIPPED_UPDATE_CODE = "skipped_update_version_code";
+    private static final long UPDATE_CHECK_COOLDOWN_MS = 30_000L;
+    private static final long UPDATE_LATER_COOLDOWN_MS = 30 * 60_000L;
+    private static final long UPDATE_SUPPRESS_AFTER_INSTALL_LAUNCH_MS = 5 * 60_000L;
+    private static final long MAX_UPDATE_APK_BYTES = 100L * 1024 * 1024;
 
     private WebView webView;
     private View setupView;
@@ -62,6 +82,16 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private String currentServer = "";
     private String currentHost = "";
+    private boolean updateCheckRunning = false;
+    private boolean updateDownloading = false;
+    private long lastUpdateCheckAt = 0;
+    private long laterUpdateCode = -1;
+    private long laterUpdateUntil = 0;
+    private long suppressUpdateUntil = 0;
+    private AlertDialog updateDialog = null;
+    private ProgressDialog updateProgress = null;
+    private File pendingInstallFile = null;
+    private String pendingInstallVersion = "";
 
     private int dp(float value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
@@ -388,6 +418,7 @@ public class MainActivity extends Activity {
         progress.setVisibility(View.VISIBLE);
         progress.setProgress(0);
         webView.loadUrl(url);
+        maybeCheckForUpdate();
     }
 
     private void showSetup(String value) {
@@ -423,6 +454,281 @@ public class MainActivity extends Activity {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, uri));
         } catch (ActivityNotFoundException ignored) { /* 设备没有浏览器时静默失败，不崩溃 */ }
+    }
+
+    // ============================ 与电脑端适配的手机 APK 自动更新 ============================
+    // Android 安全模型不允许普通应用静默覆盖安装：本应用只负责发现版本、下载、SHA-256 校验并调起系统安装器，
+    // 最终“安装/更新”必须由用户在 Android 系统界面确认；不申请设备所有者/Root，不绕过系统签名校验。
+    private long installedVersionCode() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : (long) info.versionCode;
+        } catch (Exception e) { return 0L; }
+    }
+
+    private String installedVersionName() {
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { return VERSION; }
+    }
+
+    private String httpText(HttpURLConnection conn) throws Exception {
+        InputStream in = conn.getInputStream();
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+                if (out.size() > 128 * 1024) throw new IOException("更新清单响应过大");
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } finally { try { in.close(); } catch (Exception ignored) { } }
+    }
+
+    private void maybeCheckForUpdate() {
+        long now = System.currentTimeMillis();
+        if (currentServer.isEmpty() || updateCheckRunning || updateDownloading || pendingInstallFile != null) return;
+        if (now < suppressUpdateUntil) return;
+        if (now - lastUpdateCheckAt < UPDATE_CHECK_COOLDOWN_MS) return;
+        lastUpdateCheckAt = now;
+        updateCheckRunning = true;
+        final String base = currentServer.endsWith("/") ? currentServer : currentServer + "/";
+        new Thread(new Runnable() {
+            @Override public void run() {
+                JSONObject found = null;
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) new URL(base + "api/mobile/update").openConnection();
+                    conn.setConnectTimeout(5000); conn.setReadTimeout(5000);
+                    conn.setRequestProperty("Accept", "application/json");
+                    conn.setRequestProperty("User-Agent", "FufuAndroid/" + VERSION);
+                    if (conn.getResponseCode() == 200) {
+                        JSONObject root = new JSONObject(httpText(conn));
+                        JSONObject update = root.optJSONObject("update");
+                        if (update != null) {
+                            String pkg = update.optString("package", "");
+                            long code = update.optLong("versionCode", -1);
+                            long size = update.optLong("apkSize", -1);
+                            String sha = update.optString("apkSha256", "").toLowerCase(Locale.ROOT);
+                            String versionName = update.optString("versionName", "").trim();
+                            String apkUrl = update.optString("apkUrl", "").trim();
+                            boolean validShape = pkg.equals(getPackageName()) && versionName.length() > 0 && versionName.length() <= 40
+                                    && sha.matches("[0-9a-f]{64}") && size > 0 && size <= MAX_UPDATE_APK_BYTES && !apkUrl.isEmpty();
+                            long installed = installedVersionCode();
+                            long skipped = prefs.getLong(KEY_SKIPPED_UPDATE_CODE, 0);
+                            if (validShape && code > installed && code > skipped) {
+                                if (!(laterUpdateCode == code && System.currentTimeMillis() < laterUpdateUntil)) {
+                                    URL resolved = new URL(new URL(base), apkUrl);
+                                    if ("https".equalsIgnoreCase(resolved.getProtocol()) || "http".equalsIgnoreCase(resolved.getProtocol())) {
+                                        update.put("_downloadUrl", resolved.toString());
+                                        found = update;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception ignored) { /* 离线/旧电脑没有更新接口：静默跳过，不影响聊天 */ }
+                finally { if (conn != null) conn.disconnect(); }
+                final JSONObject offer = found;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        updateCheckRunning = false;
+                        if (offer != null && !isFinishing() && !isDestroyed()) showUpdateAvailable(offer);
+                    }
+                });
+            }
+        }, "fufu-update-check").start();
+    }
+
+    private void showUpdateAvailable(final JSONObject update) {
+        if (isFinishing() || isDestroyed()) return;
+        if (updateDialog != null && updateDialog.isShowing()) return;
+        final long code = update.optLong("versionCode", 0);
+        final String versionName = update.optString("versionName", "");
+        long size = update.optLong("apkSize", 0);
+        String notes = update.optString("notes", "").trim();
+        String message = "电脑端已准备好与你当前电脑适配的新版芙芙手机端。\n\n"
+                + "当前版本：" + installedVersionName() + "（" + installedVersionCode() + "）\n"
+                + "最新版本：" + versionName + "（" + code + "）\n"
+                + "下载大小：" + String.format(Locale.ROOT, "%.1f", size / 1024.0 / 1024.0) + " MB\n"
+                + (notes.isEmpty() ? "" : "\n更新内容：\n" + notes + "\n")
+                + "\n点击“立即更新”后，将先从你的电脑下载 APK 并校验 SHA-256，随后由 Android 系统安装器确认安装。你的本机登录状态会保留。";
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("发现手机端新版本 v" + versionName)
+                .setMessage(message)
+                .setPositiveButton("立即更新", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface dialog, int which) { downloadUpdate(update); }
+                })
+                .setNegativeButton("稍后", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface dialog, int which) { laterUpdateCode = code; laterUpdateUntil = System.currentTimeMillis() + UPDATE_LATER_COOLDOWN_MS; }
+                })
+                .setNeutralButton("忽略此版本", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface dialog, int which) { prefs.edit().putLong(KEY_SKIPPED_UPDATE_CODE, code).apply(); }
+                });
+        updateDialog = b.create();
+        updateDialog.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() { @Override public void onDismiss(android.content.DialogInterface dialog) { updateDialog = null; } });
+        updateDialog.show();
+    }
+
+    private void showUpdateError(String message) {
+        if (isFinishing() || isDestroyed()) return;
+        new AlertDialog.Builder(this).setTitle("手机端更新未完成")
+                .setMessage(message + "\n\n当前版本仍可正常使用。请检查网络后下次打开时重试。")
+                .setPositiveButton("知道了", null).show();
+    }
+
+    private void downloadUpdate(final JSONObject update) {
+        if (updateDownloading || isFinishing() || isDestroyed()) return;
+        updateDownloading = true;
+        final String versionName = update.optString("versionName", "");
+        final ProgressDialog pd = new ProgressDialog(this);
+        pd.setTitle("正在更新芙芙手机端");
+        pd.setMessage("正在从你的电脑下载 v" + versionName + "…");
+        pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        pd.setIndeterminate(false);
+        pd.setMax(100);
+        pd.setProgress(0);
+        pd.setCancelable(false);
+        pd.show();
+        updateProgress = pd;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                File apk = null;
+                String error = null;
+                try { apk = downloadUpdateApk(update, pd); }
+                catch (Exception e) { error = e.getMessage() == null ? e.toString() : e.getMessage(); }
+                final File downloaded = apk;
+                final String failure = error;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        updateDownloading = false;
+                        if (updateProgress != null && updateProgress.isShowing()) updateProgress.dismiss();
+                        updateProgress = null;
+                        if (isFinishing() || isDestroyed()) return;
+                        if (downloaded == null) showUpdateError(failure == null ? "下载或校验失败。请稍后重试。" : failure);
+                        else showInstallReady(downloaded, versionName);
+                    }
+                });
+            }
+        }, "fufu-update-download").start();
+    }
+
+    private String sha256Hex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) sb.append(String.format(Locale.ROOT, "%02x", b & 0xff));
+        return sb.toString();
+    }
+
+    private File downloadUpdateApk(JSONObject update, final ProgressDialog pd) throws Exception {
+        final String downloadUrl = update.getString("_downloadUrl");
+        final long expectedSize = update.getLong("apkSize");
+        final String expectedSha = update.getString("apkSha256").toLowerCase(Locale.ROOT);
+        final long code = update.getLong("versionCode");
+        if (expectedSize <= 0 || expectedSize > MAX_UPDATE_APK_BYTES || !expectedSha.matches("[0-9a-f]{64}")) throw new IOException("更新清单校验参数无效");
+        File dir = new File(getCacheDir(), "updates");
+        if (!dir.exists() && !dir.mkdirs()) throw new IOException("无法创建更新缓存目录");
+        File[] oldFiles = dir.listFiles();
+        if (oldFiles != null) for (File old : oldFiles) { if (old.isFile()) old.delete(); }
+        File tmp = new File(dir, "fufu-mobile-" + code + ".apk.part");
+        File dest = new File(dir, "fufu-mobile-" + code + ".apk");
+        HttpURLConnection conn = null;
+        InputStream in = null;
+        FileOutputStream out = null;
+        boolean ok = false;
+        try {
+            conn = (HttpURLConnection) new URL(downloadUrl).openConnection();
+            conn.setConnectTimeout(10000); conn.setReadTimeout(30000);
+            conn.setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream");
+            conn.setRequestProperty("User-Agent", "FufuAndroid/" + VERSION);
+            int status = conn.getResponseCode();
+            if (status != 200) throw new IOException("电脑端返回 HTTP " + status + "，暂时无法下载更新");
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            in = conn.getInputStream();
+            out = new FileOutputStream(tmp);
+            byte[] buffer = new byte[16384];
+            long total = 0;
+            int lastPct = -1;
+            int n;
+            while ((n = in.read(buffer)) != -1) {
+                total += n;
+                if (total > expectedSize) throw new IOException("下载数据超过预期大小，已中止");
+                out.write(buffer, 0, n);
+                digest.update(buffer, 0, n);
+                final int pct = (int) Math.min(100L, total * 100L / expectedSize);
+                if (pct >= lastPct + 4 || pct == 100) {
+                    lastPct = pct;
+                    runOnUiThread(new Runnable() { @Override public void run() { if (updateProgress != null && updateProgress.isShowing()) updateProgress.setProgress(pct); } });
+                }
+            }
+            out.flush(); out.close(); out = null;
+            if (total != expectedSize) throw new IOException("下载大小与版本清单不符");
+            String actualSha = sha256Hex(digest.digest());
+            if (!expectedSha.equals(actualSha)) throw new IOException("APK 的 SHA-256 校验失败，更新包可能损坏或被篡改");
+            if (dest.exists()) dest.delete();
+            if (!tmp.renameTo(dest)) throw new IOException("无法保存已下载的更新包");
+            ok = true;
+            return dest;
+        } finally {
+            try { if (out != null) out.close(); } catch (Exception ignored) { }
+            try { if (in != null) in.close(); } catch (Exception ignored) { }
+            if (conn != null) conn.disconnect();
+            if (!ok) { try { tmp.delete(); } catch (Exception ignored) { } }
+        }
+    }
+
+    private void showInstallReady(final File apk, String versionName) {
+        new AlertDialog.Builder(this).setTitle("更新已下载并通过 SHA-256 校验")
+                .setMessage("芙芙手机端 v" + versionName + " 已准备好安装。\n\n接下来会打开 Android 系统安装器；请按系统提示确认更新。系统与芙芙将校验升级包签名，旧版登录状态会保留。")
+                .setPositiveButton("打开系统安装器", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface dialog, int which) { installDownloadedApk(apk, versionName); }
+                }).setNegativeButton("稍后安装", null).show();
+    }
+
+    private void installDownloadedApk(final File apk, final String versionName) {
+        if (!apk.isFile()) { showUpdateError("更新缓存文件不存在，请重新检查更新。"); return; }
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            pendingInstallFile = apk;
+            pendingInstallVersion = versionName;
+            new AlertDialog.Builder(this).setTitle("需要允许安装未知应用")
+                    .setMessage("Android 要求你授予“安装未知应用”权限，才能用电脑端下发的新版本更新芙芙。\n\n点击“前往授权”，在系统设置中允许来自芙芙的安装请求；返回后会自动继续打开系统安装器。")
+                    .setPositiveButton("前往授权", new android.content.DialogInterface.OnClickListener() {
+                        @Override public void onClick(android.content.DialogInterface dialog, int which) {
+                            try { startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()))); }
+                            catch (Exception e) { try { startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS)); } catch (Exception ignored) { pendingInstallFile = null; showUpdateError("无法打开安装授权设置，请手动在系统设置中允许芙芙安装未知应用。"); } }
+                        }
+                    }).setNegativeButton("取消", new android.content.DialogInterface.OnClickListener() {
+                        @Override public void onClick(android.content.DialogInterface dialog, int which) { pendingInstallFile = null; pendingInstallVersion = ""; }
+                    }).setOnCancelListener(new android.content.DialogInterface.OnCancelListener() { @Override public void onCancel(android.content.DialogInterface dialog) { pendingInstallFile = null; pendingInstallVersion = ""; } }).show();
+            return;
+        }
+        try {
+            suppressUpdateUntil = System.currentTimeMillis() + UPDATE_SUPPRESS_AFTER_INSTALL_LAUNCH_MS;
+            Uri uri = new Uri.Builder().scheme("content").authority(UpdateFileProvider.AUTHORITY).appendPath(apk.getName()).build();
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception e) {
+            showUpdateError("无法打开系统安装器：" + (e.getMessage() == null ? e.toString() : e.getMessage()));
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        long now = System.currentTimeMillis();
+        if (pendingInstallFile != null) {
+            if (getPackageManager().canRequestPackageInstalls()) {
+                File pending = pendingInstallFile;
+                String pendingVersion = pendingInstallVersion;
+                pendingInstallFile = null; pendingInstallVersion = "";
+                installDownloadedApk(pending, pendingVersion);
+                return;
+            }
+            // 用户从授权页返回但尚未允许：不强行循环弹窗，让它当前版本继续可用。
+            pendingInstallFile = null; pendingInstallVersion = "";
+            lastUpdateCheckAt = now;
+        }
+        maybeCheckForUpdate();
     }
 
     private class FufuWebViewClient extends WebViewClient {
@@ -483,6 +789,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (updateProgress != null && updateProgress.isShowing()) { try { updateProgress.dismiss(); } catch (Exception ignored) { } }
+        updateProgress = null;
         if (webView != null) {
             webView.stopLoading();
             webView.destroy();

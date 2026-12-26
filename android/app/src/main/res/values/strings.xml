@@ -19,5 +19,5 @@
     <string name="url_invalid">请输入以 http:// 或 https:// 开头的有效地址。</string>
     <string name="connecting">正在连接芙芙…</string>
     <string name="lic_title">关于芙芙 · 手机端</string>
-    <string name="lic_text">芙芙 v0.1.0 · Android WebView 壳\n\n这是 JJJJJJJJaz 的免费公开源代码项目，不是付费商品。付费购买属于未经授权的收费；请保留证据向商家申请退款。\n\n禁止商业开发、销售或盈利；未经作者明确批准不得修改核心源码或重新打包发布。完整条款见随项目 LICENSE 与手机页面首次使用声明。\n\n官方仓库：\nhttps://github.com/JJJJJJJJaz/fufu-local-ai</string>
+    <string name="lic_text">芙芙 v0.1.1 · Android WebView 壳\n\n这是 JJJJJJJJaz 的免费公开源代码项目，不是付费商品。付费购买属于未经授权的收费；请保留证据向商家申请退款。\n\n禁止商业开发、销售或盈利；未经作者明确批准不得修改核心源码或重新打包发布。完整条款见随项目 LICENSE 与手机页面首次使用声明。\n\n官方仓库：\nhttps://github.com/JJJJJJJJaz/fufu-local-ai</string>
 </resources>

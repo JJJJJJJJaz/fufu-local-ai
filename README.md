@@ -200,7 +200,7 @@ node scripts/build-windows.mjs --out=dist/win32-x64
 
 `start.ps1` 脚本启动时若发现同一配置，会先调用 `scripts/model-launch-cli.mjs ensure --data-dir <数据目录>`；脚本启动的模型不会由已退出的脚本自动回收。可用 `node scripts/model-launch-cli.mjs status --data-dir <目录>` 只读查看状态。主程序测试：`node tests/model-launcher.test.mjs` 使用真实子进程模拟冷启动、复用、异常退出、超时清理，不启动真实大模型；个人真机验证另行记录。
 
-## 手机版：芙芙 Android APK（v0.1.0）
+## 手机版：芙芙 Android APK（v0.1.1）
 
 `android/` 是网页手机端的原生 Android WebView 封装，不复制或改写业务逻辑，不包含模型密钥或账户数据库；登录、邀请码、同步、版权与首次使用声明仍由电脑端芙芙提供。
 
@@ -209,7 +209,8 @@ node scripts/build-windows.mjs --out=dist/win32-x64
 - 顶部原生栏显示芙芙图标与品牌，提供“刷新”“服务器”设置；主区域承载网关手机网页，开启 JavaScript、DOM Storage、Cookie 持久化；禁用文件访问、混合内容与多窗口，仅允许同一主机在 WebView 内导航，外部链接交给系统浏览器。
 - 主页面连接失败、TLS 证书错误时展示原生错误页与“重试 / 更换服务器”；不会忽略证书错误、不会绕过登录。返回键先回网页上一页；首页按返回只把 App 放入后台并保留登录态。
 - 权限只有 `INTERNET` 与 `ACCESS_NETWORK_STATE`；允许 HTTP 仅用于用户同一局域网自托管地址；`allowBackup=false`。手机仍依赖电脑网关与网络，不是离线独立 AI。
-- 包名 `ai.fufu.mobile`，应用名“芙芙”，版本 `0.1.0`（versionCode 1）；minSdk 26（Android 8.0+），targetSdk 34。发布 APK 使用项目自有的本地 PKCS12/RSA-3072 密钥做 v2+v3 签名；**私钥与口令不存入仓库**，请离线备份 `fufu-release.p12` 与口令，后续升级必须使用同一签名密钥。
+- 包名 `ai.fufu.mobile`，应用名“芙芙”，版本 `0.1.1`（versionCode 2）；minSdk 26（Android 8.0+），targetSdk 34。发布 APK 使用项目自有的本地 PKCS12/RSA-3072 密钥做 v2+v3 签名；**私钥与口令不存入仓库**，请离线备份 `fufu-release.p12` 与口令，后续升级必须使用同一签名密钥。
+- **配套自动更新（v0.1.1 起）**：见下节。曾手动安装 v0.1.0 的旧壳没有更新器，需要最后手动安装一次 v0.1.1；从此以后由电脑端发布的新版可直接在 App 内发现、下载并交由 Android 系统安装器升级。
 
 从源码构建（Windows、JDK 17+、Android SDK Platform 36 与 Build-Tools 36.0.0；不需要 Gradle/Maven）：
 
@@ -223,7 +224,32 @@ node android\scripts\build-android.mjs --sdk=D:\APP\AndroidSdk --out=android\dis
   --keystore=C:\keys\fufu-release.p12 --ks-pass-file=C:\keys\pass.txt
 ```
 
-构建脚本直接调用 `aapt2`、`javac`、`d8`、`jar`、`zipalign`、`apksigner`，产物为 `Fufu-Mobile-0.1.0.apk` 与 `android-build-info.json`（含 SHA-256/大小/版本）。图标由 `python scripts/make_icons.py` 从母图重新生成。
+构建脚本直接调用 `aapt2`、`javac`、`d8`、`jar`、`zipalign`、`apksigner`，产物为 `Fufu-Mobile-0.1.1.apk` 与 `android-build-info.json`（含 SHA-256/大小/版本）。图标由 `python scripts/make_icons.py` 从母图重新生成。
+
+### 手机 App 与电脑端配套自动更新
+
+网页界面始终直接从电脑端加载，电脑端更新后手机刷新页面即同步。原生壳仅在 APK 本身变化时才需要升级：v0.1.1 起已内置检查/下载/校验/调起安装流程，但 **Android 允许用户确认安装，不允许普通 App 静默覆盖**。不会绕过系统签名校验，不申请 Root 或设备所有者。
+
+1. **电脑端发布**：每次构建新版 APK 必须递增 `android/scripts/build-android.mjs` 的 `VERSION_CODE`（并建议提升 `VERSION`），用同一签名密钥构建。把 APK 发布到数据目录：
+
+   ```powershell
+   node scripts/publish-mobile-update.mjs --data-dir <芙芙数据目录> `
+     --apk=<Fufu-Mobile-x.y.z.apk> --info=<android-build-info.json> --notes="本次更新说明"
+   ```
+
+   发布器校验真实 APK 大小与 SHA-256、拒绝降级、拒绝同 versionCode 不同哈希，原子写入 `<dataDir>/mobile-updates/fufu-mobile.apk` 与 `latest.json`；不需要重启电脑端。
+
+2. **随 Windows 更新自动发布**：构建 Windows 安装包时可加 `--mobile-apk=<APK路径> --mobile-info=<android-build-info.json>`，把与这一版电脑端配套的 APK 内置到安装包的 `resources/app/mobile/`。新版桌面网关启动时若发现随包手机版本号高于数据目录现有版本，会自动复制并发布到 OTA 仓库；无需手动执行发布器。旧的 Windows 版本没有内置更新器时，用发布器或/和重新安装新版桌面端即可。
+
+3. **电脑端接口**：`GET /api/mobile/update` 返回 `{ ok: true, serverVersion, update: { package, versionCode, versionName, apkSha256, apkSize, artifact, desktopVersion, notes, publishedAt, apkUrl: "/api/mobile/apk" } | null }`；`GET /api/mobile/apk` 返回 APK，带 `Content-Type: application/vnd.android.package-archive`、固定大小、`ETag` 与 `X-Fufu-Apk-Sha256`。两个接口不读取账户数据、无需登录，仅用于更新检查与下载。
+
+4. **手机端检查**：v0.1.1 启动、恢复页面（包括首次连接服务器后）会静默 GET 客户端当前服务器的清单；旧电脑没有该接口或离线时忽略，不影响聊天。只有 `package=ai.fufu.mobile`、`versionCode > 当前安装版本`、大小与格式合法时才提示。可选择“立即更新 / 稍后（本次进程 30 分钟内不提醒）/ 忽略此版本（同一版本不再提示，更高版本仍提示）”。
+
+5. **下载与完整性**：点“立即更新”后，App 从同一服务器的 `apkUrl` 以流式方式下载到私有缓存 `cache/updates/`，限制最大 100MB，核对精确字节数与 SHA-256；任何一项不符立即删除临时文件并提示，不安装。校验通过后由 App 私有、不可导出的 `UpdateFileProvider`（只读 `cache/updates`，拒绝目录穿越）通过临时 `content://` 授权交给系统安装器。安装前需要 `REQUEST_INSTALL_PACKAGES`，Android 会要求手动允许“安装未知应用”并再次确认安装。
+
+6. **状态保留与失败回退**：使用同一签名密钥升级会保留 WebView 登录与数据；拒绝授权、取消安装、下载/校验失败或旧电脑无更新，都不影响当前版本继续使用。APK 更新是单向升级，不自动降级；若手机 App 版本高于旧电脑提供的版本，只保持现有版本不提示。
+
+> 发布器与网关更新接口已通过自动测试；v0.1.1 APK 已编译、签名并通过清单/资源/嵌入代码检查。**真机上的“点更新 → 系统安装器确认 → 重启后版本号变化/登录保持”仍需安卓实机验证**；当前没有连接到电脑的安卓设备，测试记录只能是静态与电脑端端到端接口验证。
 
 > **验证状态**：APK 已编译完成，`aapt2 dump badging/resources` 检查了包名、版本、标签、权限、默认地址与各密度启动图标，`apksigner verify` 通过 v2+v3 签名；**当前电脑没有连接安卓真机、也未启用可运行模拟器的硬件虚拟化，因此尚未完成真机安装/触控/WebView 实机运行验证**。首次安装需允许“安装未知来源应用”；部分厂商系统可能对自签应用显示风险提示。请在可信任网络/电脑上安装。
 
@@ -282,12 +308,13 @@ node android\scripts\build-android.mjs --sdk=D:\APP\AndroidSdk --out=android\dis
 ```powershell
 Set-Location <解压后的 v0.1.0 目录>
 
-# 后端及启动监督 37 项：账户/邀请码/同步/权限/永久删除 12 + 基础 12 + 自动压缩 7 + DPAPI 3 + 模型自动启动监督 3
+# 后端、启动监督与手机 OTA 发布 39 项：账户/邀请码/同步/权限/永久删除 12 + 基础 12 + 自动压缩 7 + DPAPI 3 + 模型自动启动监督 3 + 手机更新发布/下载接口 2
 node tests\accounts.test.mjs
 node tests\relay.test.mjs
 node tests\memory.test.mjs
 node tests\dpapi.test.mjs
 node tests\model-launcher.test.mjs
+node tests\mobile-update.test.mjs
 
 # 真实无头 Chrome 端到端 36 项（模拟上游）
 node tests\browser-check.mjs
@@ -300,15 +327,16 @@ node tests\demo-server.mjs
 - 浏览器 E2E 覆盖：手机/电脑首次使用版权与退款声明（含 GitHub 地址与已读记忆）、未登录门槛、手机端管理员邀请码、邀请码注册、手机管理员查看账户并二次确认删除普通账户（管理员行无删除入口）、聊天/流式/停止/刷新恢复、统计与压缩 UI、电脑端账户/设备/模型/对话/日志/设置/关于、修改管理员、电脑端校验用户名后永久删除第二管理员且最后管理员不可删、删除设备/日志/对话、导出、离线提示、无 JS/CSP 异常。
 - 账户删除测试覆盖：未登录/普通用户越权拒绝；手机管理员不能删自己或其他管理员；电脑端可删管理员但禁止删除最后可用管理员；被删账户旧令牌立即 401、密码登录失败；设备、对话、消息、私有日志级联清理；未使用邀请码删除、历史邀请码去关联；其他账户不受影响；重复/不存在返回 404。
 - 模型启动监督测试覆盖：无配置不启动/禁用忽略/非法配置明确报错；真实子进程冷启动等待健康端点；已运行复用；退出仅关闭自己拉起的进程；进程提前退出、可执行文件缺失、等待超时均返回原因并清理子进程。
+- 手机更新发布/接口测试覆盖：真实大小与 SHA-256 校验；未签名/坏哈希/大小不符拒绝；降级与同版本不同包拒绝；幂等重发；更新替换；桌面随包自动发布只升不降；清单损坏/未发布时安全降级为暂无更新；下载字节/长度/类型/ETag/SHA 响应头正确。
 - DPAPI 相关测试仅能在 Windows 当前用户下运行；加解密只能在本机同一用户生效。
-- Android APK 已完成编译、资源/签名/哈希静态验证；尚未做真机安装、Android System WebView 版本兼容、触控/键盘/深色模式或 Funnel 蜂窝网络实测。
+- Android APK v0.1.1 已完成编译、资源/签名/哈希与自动更新代码嵌入静态验证；电脑端发布/下载接口已验证。尚未做真机安装、应用内更新到系统安装器的完整流程、Android System WebView 版本兼容、触控/键盘/深色模式或 Funnel 蜂窝网络实测。
 - 真实模型质量、速度与长上下文表现取决于你接入的服务和硬件，本项目不附带也不承诺特定模型/供应商结果。
 
 ## 已知边界与路线
 
 - 不包含备份恢复/导入；导出为单向 JSON。
 - 不做并发排队/配额、账户自助删除界面、云端中转、复杂计费、多租户隔离。
-- 手机优先使用网页/PWA；Android WebView APK v0.1.0 已构建（依赖电脑网关，非本地推理 App），尚无 iOS IPA、离线模型、推送通知/后台常驻服务；待真机验证后再扩大分发。
+- 手机优先使用网页/PWA；Android WebView APK v0.1.1 已构建并内置用户确认式应用更新（依赖电脑网关，非本地推理 App），尚无 iOS IPA、离线模型、推送通知/后台常驻服务；待真机验证后再扩大分发。
 - Windows 桌面版 v0.1.0 已实现基础托盘/自启/阻止睡眠/本地模型自动启动/安装包与卸载器；后续可扩展：代码签名、自动更新、首次配置图形向导、模型启动配置的图形化编辑、更多模型适配、导出加密等。修改核心源代码或任何商业使用均须事先取得版权人 JJJJJJJJaz 的明确批准。
 
 ## 许可证
