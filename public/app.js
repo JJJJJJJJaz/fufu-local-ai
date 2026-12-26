@@ -11,7 +11,7 @@ const LS = {
   hidden: 'jinshan.hidden.v1',
   settings: 'jinshan.settings.v1'
 };
-const VERSION = '0.8.2';
+const VERSION = '0.8.3';
 
 const state = {
   token: localStorage.getItem(LS.token) || '',
@@ -1666,6 +1666,7 @@ function bindEvents() {
   }
   els.drawerInviteBtn.addEventListener('click', () => openSheet('invite'));
   els.manageAccountsBtn.addEventListener('click', () => openSheet('accounts'));
+  document.getElementById('drawerSettingsBtn').addEventListener('click', () => openSheet('settings'));
   els.aboutBtn.addEventListener('click', () => openSheet('about'));
   els.statusPill.addEventListener('click', () => openSheet('settings'));
   els.modelChip.addEventListener('click', () => openSheet('model'));
