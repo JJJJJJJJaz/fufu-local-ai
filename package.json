@@ -14,6 +14,7 @@
   "scripts": {
     "sbom": "node scripts/generate-sbom.mjs",
     "soak": "node scripts/soak-gateway.mjs",
+    "typecheck": "tsc -p tsconfig.check.json",
     "start": "node server.mjs",
     "test": "node tests/accounts.test.mjs && node tests/relay.test.mjs && node tests/memory.test.mjs && node tests/dpapi.test.mjs",
     "test:accounts": "node tests/accounts.test.mjs",
