@@ -94,8 +94,8 @@ jobs:
         with:
           name: fufu-chrome-e2e-screenshots
           path: tests/.tmp/screenshots/*.png
-            if-no-files-found: warn
-            retention-days: 7
+          if-no-files-found: warn
+          retention-days: 7
 
   linux-docker-host:
     name: Linux / Docker headless host (real Ubuntu container)
