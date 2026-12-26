@@ -8,7 +8,7 @@
 |---|---|
 | 产品名称 | **芙芙**（Fufu） |
 | 桌面入口 / 安装包名称 | **芙芙启动器** |
-| 版本 | `v0.8.4` 左边缘右滑打开抽屉（桌面/网关/前端 0.8.4；Android壳 0.3.3/versionCode7；Android 壳 0.2.0/versionCode 3；Windows 未做 Authenticode，APK 用项目自有密钥签名） |
+| 版本 | `v0.8.5` 扩大抽屉滑动起手区（桌面/网关/前端 0.8.5；Android壳 0.3.4/versionCode8；Android 壳 0.2.0/versionCode 3；Windows 未做 Authenticode，APK 用项目自有密钥签名） |
 | 作者 / 版权人 | GitHub 账号 **JJJJJJJJaz** |
 | 官方仓库 | https://github.com/JJJJJJJJaz/fufu-local-ai |
 | 许可 | GNU AGPL-3.0-or-later + 商业双许可；见 [LICENSE](LICENSE)、[COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)、[CLA.md](CLA.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。v0.1.2 及更早版本保留其原许可 |
@@ -206,3 +206,4 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 - v0.8.2：按用户截图确认移除 Android MainActivity 原生 toolbar（品牌Logo/标题/副标/刷新/绑定/服务器），保留系统状态栏与 root.fitsSystemWindows、保留下方网页头部/抽屉、不启用沉浸隐藏。FufuNativeBridge新增 openServerSettings/reloadFromServer 按需调用原生；手机设置新增「连接与服务器」原生组（当前电脑、网关、连接状态、刷新/切换服务器）与仅原生管理员可见「管理员可信手机」绑定/重新配对按钮；关于芙芙从抽屉迁入设置「更新与关于」并保留检查更新/版本。Android壳0.3.2/code6实际编译签名632350字节 SHA256 56a4155b524505ce8c0b91103a70a3394f69a5f5f593e27f5ace243d53a66108；Chrome主回归41项及可信设备模拟3项通过；无真机像素验收，不虚称硬件认证/审计。
 - v0.8.3：修复v0.8.2遗漏抽屉设置按钮。public/index.html #drawerSettingsBtn 位于.drawer-links顶部，齿轮行「设置」；app.js点击openSheet('settings')关闭抽屉打开设置。Chrome主回归42项通过（新增实际点击抽屉设置断言），关于仍在设置内。Android壳沿用0.3.2/code6；只需桌面更新0.8.3。
 - v0.8.4：app.js新增installDrawerGestures可信单指触摸：左边缘34CSSpx内向右滑打开、抽屉内向左滑关闭、纵向意图取消不误触；保留三横线按钮。Android MainActivity updateDrawerGestureExclusion在API29+为WebView左侧34dp设置系统手势排除矩形，解决左边缘被系统返回抢占；仍保留系统状态栏、无原生旧顶栏。Chrome主回归44项通过含CDP Input.dispatchTouchEvent真实打开/关闭/纵向不误触。Android0.3.3/code7实际编译签名632351字节 SHA256 7dff82f5903f680f22e5dc2e29dc5e04813884e0d028cc9bd189479ce0294c0d；无真机，ROM手势排除实际效果待验收。
+- v0.8.5：按手感反馈扩大抽屉手势：app.js EDGE_ZONE34→96px；打开阈值dx>=48或dx>=28且v>=.35；关闭dx<=-42或dx<=-24且v>=.4；水平需>=40且横纵比1.05。Android updateDrawerGestureExclusion宽34→96dp仍低于200dp限制。Chrome真实触摸回归44项通过：起点x=90慢滑dx62、~360ms成功打开，纵向误触/关闭/设置正常。Android0.3.4/code8实际编译签名632350字节 SHA256 98915c87f8b6fc92f76e5cbd4fb4f7e7df917b6b16ad0025d78e6034c5f06163；未真机验证手感/ROM排除。

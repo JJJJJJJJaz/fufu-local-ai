@@ -11,7 +11,7 @@ const LS = {
   hidden: 'jinshan.hidden.v1',
   settings: 'jinshan.settings.v1'
 };
-const VERSION = '0.8.4';
+const VERSION = '0.8.5';
 
 const state = {
   token: localStorage.getItem(LS.token) || '',
@@ -745,7 +745,8 @@ function canOpenDrawerBySwipe() {
   return !!app && !app.hidden;
 }
 function installDrawerGestures() {
-  const EDGE_ZONE = 34; // CSS px；原生侧同时向 Android 申请左边缘系统返回手势排除区（见 MainActivity）。
+  // CSS px：左侧 96px（约四分之一手机宽度）内起手都可向右滑开抽屉；原生侧同步申请 96dp 系统手势排除区。
+  const EDGE_ZONE = 96;
   document.addEventListener('touchstart', (event) => {
     if (event.touches.length !== 1 || !event.isTrusted) return;
     const touch = event.touches[0]; resetDrawerSwipe();
@@ -773,9 +774,9 @@ function installDrawerGestures() {
     if (!drawerSwipe.active) return;
     const dx = drawerSwipe.lastX - drawerSwipe.startX; const dy = drawerSwipe.lastY - drawerSwipe.startY;
     const elapsed = Math.max(1, Date.now() - drawerSwipe.startedAt); const velocity = Math.abs(dx) / elapsed;
-    const horizontal = Math.abs(dx) >= Math.max(54, Math.abs(dy) * 1.15);
-    if (drawerSwipe.decision === 'open' && horizontal && (dx >= 64 || (dx >= 42 && velocity >= 0.45))) openDrawer();
-    else if (drawerSwipe.decision === 'close' && horizontal && (dx <= -48 || (dx <= -28 && velocity >= 0.5))) closeDrawer();
+    const horizontal = Math.abs(dx) >= Math.max(40, Math.abs(dy) * 1.05);
+    if (drawerSwipe.decision === 'open' && horizontal && (dx >= 48 || (dx >= 28 && velocity >= 0.35))) openDrawer();
+    else if (drawerSwipe.decision === 'close' && horizontal && (dx <= -42 || (dx <= -24 && velocity >= 0.4))) closeDrawer();
     resetDrawerSwipe();
   };
   document.addEventListener('touchend', finish, { passive: true });
