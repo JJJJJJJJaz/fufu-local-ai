@@ -9,12 +9,19 @@ function parseJson(value) {
   try { return JSON.parse(value); } catch { return null; }
 }
 
+export const SUPPORTED_SCHEMA_VERSION = 4;
 export class Store {
   constructor(dataDir, options = {}) {
     fs.mkdirSync(dataDir, { recursive: true });
     this.file = path.join(dataDir, 'jinshan.db');
     this.db = new DatabaseSync(this.file);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+    // 降级保护：读取数据库实际版本与迁移历史的最大值；旧程序写回较小的 user_version 也不会抹掉迁移历史。
+    const rawUserVersion = Number(Object.values(this.db.prepare('PRAGMA user_version').get() || {})[0] || 0);
+    let migrationMax = 0; const hasMigrations = this.db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get();
+    if (Number(hasMigrations?.n || 0) > 0) migrationMax = Number(this.db.prepare('SELECT COALESCE(MAX(version),0) AS n FROM schema_migrations').get()?.n || 0);
+    const observedVersion = Math.max(rawUserVersion, migrationMax);
+    if (observedVersion > SUPPORTED_SCHEMA_VERSION) { try { this.db.close(); } catch { /* ignore */ } const err = new Error(`数据库 schema 版本 ${observedVersion} 高于当前程序支持的 ${SUPPORTED_SCHEMA_VERSION}；请使用更新版本，或停止主机并恢复升级前的加密备份。`); err.code = 'schema_too_new'; throw err; }
     // v0.7 认证限速持久化：只存带域哈希的键，跨重启累计；不含原始 IP/用户名。
     this.db.exec(`CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL, reset_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_rate_limits_reset ON rate_limits(reset_at);`);
@@ -33,7 +40,12 @@ export class Store {
       CREATE INDEX IF NOT EXISTS idx_generation_chunks_job ON generation_chunks(job_id, id);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, strftime('%s','now') * 1000);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, strftime('%s','now') * 1000);
-      PRAGMA user_version = 2;`);
+      CREATE TABLE IF NOT EXISTS usage_daily (account_id TEXT NOT NULL, day TEXT NOT NULL, tokens INTEGER NOT NULL DEFAULT 0, reserved INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, estimated_tokens INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account_id, day));
+      INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (3, strftime('%s','now') * 1000);
+      INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (4, strftime('%s','now') * 1000);
+      PRAGMA user_version = 4;`);
+    // v0.12 本地工作树 schema3 已存在 usage_daily；补充“估算用量”列，不丢已有账本。
+    if (!this.db.prepare('PRAGMA table_info(usage_daily)').all().some((c) => c.name === 'estimated_tokens')) this.db.exec('ALTER TABLE usage_daily ADD COLUMN estimated_tokens INTEGER NOT NULL DEFAULT 0');
     // v0.8 管理员可信设备：仅存公钥与一次性挑战，绝无私钥/生物识别数据。设备删除随账户级联。
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS admin_trusted_credentials (
@@ -264,6 +276,18 @@ export class Store {
   }
 
   checkpoint() { try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;'); } catch { /* 退出收尾尽力而为 */ } }
+  /** 只增用量账本，不受重新生成/删除消息影响；reserved 是并发准入预留，结算释放并累加实际用量。 */
+  static usageDayKey(now = Date.now()) { const d = new Date(now); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+  getDailyUsage(accountId, day) { return this.db.prepare('SELECT tokens, reserved, estimated_tokens FROM usage_daily WHERE account_id = ? AND day = ?').get(accountId, day) || { tokens: 0, reserved: 0, estimated_tokens: 0 }; }
+  reserveDailyUsage(accountId, day, amount, now = Date.now()) { this.db.prepare('INSERT INTO usage_daily(account_id,day,tokens,reserved,updated_at) VALUES (?,?,0,?,?) ON CONFLICT(account_id,day) DO UPDATE SET reserved = reserved + excluded.reserved, updated_at = excluded.updated_at').run(accountId, day, amount, now); }
+  settleDailyUsage(accountId, day, reserved, actualTokens, now = Date.now(), estimatedTokens = 0) {
+    const actual = Math.max(0, Math.floor(Number(actualTokens) || 0));
+    // 兼容旧调用 true：表示整笔为估算；生产路径传具体估算部分tokens，真实usage与估算部分可混合结算。
+    const estimated = typeof estimatedTokens === 'boolean' ? (estimatedTokens ? actual : 0) : Math.max(0, Math.min(actual, Math.floor(Number(estimatedTokens) || 0)));
+    this.db.prepare('UPDATE usage_daily SET reserved = MAX(0, reserved - ?), tokens = tokens + ?, estimated_tokens = estimated_tokens + ?, updated_at = ? WHERE account_id = ? AND day = ?').run(reserved, actual, estimated, now, accountId, day);
+  }
+  /** 仅在新主机进程启动、确认无本进程活跃任务时调用：崩溃遗留的并发预留清零，已结算 tokens 不返还。 */
+  releaseStaleUsageReservations(now = Date.now()) { return Number(this.db.prepare('UPDATE usage_daily SET reserved = 0, updated_at = ? WHERE reserved <> 0').run(now).changes || 0); }
   close() { try { this.checkpoint(); } catch { /* ignore */ } this.db.close(); }
 
   startGenerationJob({ id, conversationId, accountId, modelId, now }) {
@@ -285,6 +309,14 @@ export class Store {
     if (!chunks.length) { content = job.content || ''; reasoning = job.reasoning || ''; }
     return { content, reasoning };
   }
+  /** 运行中增量快照：仅返回 id > afterId 的新增块；nextCursor 是该任务已见最大块id。 */
+  getGenerationDelta(job, afterId = 0) {
+    const rows = this.db.prepare('SELECT id, kind, delta_text FROM generation_chunks WHERE job_id = ? AND id > ? ORDER BY id').all(job.id, afterId);
+    let content = ''; let reasoning = ''; let nextCursor = afterId;
+    for (const row of rows) { nextCursor = Math.max(nextCursor, Number(row.id)); if (row.kind === 'content') content += row.delta_text; else if (row.kind === 'reasoning') reasoning += row.delta_text; }
+    return { content, reasoning, nextCursor, chunkCount: rows.length };
+  }
+  getGenerationCursor(job) { const row = this.db.prepare('SELECT COALESCE(MAX(id),0) AS cursor FROM generation_chunks WHERE job_id = ?').get(job.id); return Number(row?.cursor || 0); }
   finishGenerationJob(id, { status, finishReason = null, errorCode = null, errorMessage = null, messageId = null, now = Date.now() }) {
     // 终态不再保留第二份回答正文：最终消息（或恢复占位）已经落库，chunks 同时清除。
     this.db.prepare("UPDATE generation_jobs SET status = ?, finish_reason = ?, error_code = ?, error_message = ?, message_id = ?, updated_at = ?, completed_at = ?, content = '', reasoning = '' WHERE id = ? AND status = 'running'").run(status, finishReason, errorCode, errorMessage, messageId, now, now, id);
@@ -303,6 +335,7 @@ export class Store {
   }
   /** 仅在新进程启动时调用：将 last known partial 转成可显示的中断助手消息；已完成/已停任务不动。 */
   recoverInterruptedGenerations(now = Date.now()) {
+    this.releaseStaleUsageReservations(now);
     const rows = this.db.prepare("SELECT * FROM generation_jobs WHERE status = 'running'").all(); const recovered = [];
     for (const job of rows) {
       const existing = this.db.prepare('SELECT id FROM messages WHERE conversation_id = ? AND role = ? AND created_at >= ? ORDER BY id DESC LIMIT 1').get(job.conversation_id, 'assistant', job.created_at);
@@ -475,6 +508,9 @@ export class Store {
       const scrubbedCreator = this.db.prepare("UPDATE invitations SET created_by_account_id = NULL, created_by_name = '已删除账户' WHERE created_by_account_id = ?").run(accountId).changes;
       const scrubbedUser = this.db.prepare('UPDATE invitations SET used_by_account_id = NULL WHERE used_by_account_id = ?').run(accountId).changes;
       this.db.prepare(`DELETE FROM pair_codes WHERE used_by IN (${tiedDevices})`).run(accountId);
+      const deletedChunks = this.db.prepare('DELETE FROM generation_chunks WHERE job_id IN (SELECT id FROM generation_jobs WHERE account_id = ?)').run(accountId).changes;
+      const deletedJobs = this.db.prepare('DELETE FROM generation_jobs WHERE account_id = ?').run(accountId).changes;
+      this.db.prepare('DELETE FROM usage_daily WHERE account_id = ?').run(accountId);
       const deletedDevices = this.db.prepare('DELETE FROM devices WHERE account_id = ?').run(accountId).changes;
       const deletedAccounts = this.db.prepare('DELETE FROM accounts WHERE id = ?').run(accountId).changes;
       if (deletedAccounts !== 1) throw new Error('account_delete_failed');
@@ -486,7 +522,8 @@ export class Store {
           devices: Number(deletedDevices),
           events: Number(eventsDeleted),
           unusedInvitations: Number(removedInvites),
-          invitationReferences: Number(scrubbedCreator + scrubbedUser)
+          invitationReferences: Number(scrubbedCreator + scrubbedUser),
+          generationJobs: Number(deletedJobs), generationChunks: Number(deletedChunks)
         }
       };
     } catch (err) {
@@ -651,15 +688,28 @@ export class Store {
       now, id
     );
   }
+  /** 管理员编辑当前会话记忆：只改摘要背景，原始消息与累计压缩统计不动。 */
+  setConversationMemory(id, { summary, summaryTokens, now }) {
+    return this.db.prepare('UPDATE conversations SET summary = ?, summary_tokens = ?, summary_updated_at = ?, updated_at = ? WHERE id = ?').run(summary, summaryTokens, now, now, id).changes > 0;
+  }
+  /** 清除摘要后 until_id 归零，下一轮重新使用全部原始消息；达到压缩阈值时再自动整理。 */
+  clearConversationMemory(id, { now }) {
+    return this.db.prepare("UPDATE conversations SET summary = '', summary_until_id = 0, summary_tokens = 0, summary_updated_at = ?, compressed_count = 0, updated_at = ? WHERE id = ?").run(now, now, id).changes > 0;
+  }
 
   deleteConversation(id) {
-    const result = this.db.prepare('DELETE FROM conversations WHERE id = ?').run(id);
-    return result.changes > 0;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('DELETE FROM generation_chunks WHERE job_id IN (SELECT id FROM generation_jobs WHERE conversation_id = ?)').run(id);
+      this.db.prepare('DELETE FROM generation_jobs WHERE conversation_id = ?').run(id);
+      const result = this.db.prepare('DELETE FROM conversations WHERE id = ?').run(id);
+      this.db.exec('COMMIT'); return result.changes > 0;
+    } catch (err) { try { this.db.exec('ROLLBACK'); } catch { /* ignore */ } throw err; }
   }
 
   clearAllConversations() {
     const count = Number(this.db.prepare('SELECT COUNT(*) AS n FROM conversations').get().n);
-    this.db.prepare('DELETE FROM conversations').run();
+    this.db.exec('BEGIN IMMEDIATE'); try { this.db.prepare('DELETE FROM generation_chunks').run(); this.db.prepare('DELETE FROM generation_jobs').run(); this.db.prepare('DELETE FROM conversations').run(); this.db.exec('COMMIT'); } catch (err) { try { this.db.exec('ROLLBACK'); } catch { /* ignore */ } throw err; }
     return count;
   }
 

@@ -529,11 +529,34 @@ function renderStatsSheet() {
     els.memoryStats.hidden = false;
     els.memoryStats.innerHTML = `<div class="memory-stat-head"><span>✦ 自动上下文压缩</span><b>${mem.compressedCount ? `已归档 ${fmtNum(mem.compressedCount)} 条原始消息` : '已启用'}</b></div>
       <div class="memory-stat-grid"><span>当前记忆摘要约 <b>${fmtNum(mem.tokens)}</b> tokens</span>${comp && comp.calls > 0 ? `<span>整理累计消耗 <b>${fmtCompact(comp.totalTokens)}</b> tokens（${comp.calls} 次）</span>` : ''}</div>
-      ${mem.summary ? `<details class="memory-stat-details"><summary>查看模型正在使用的记忆摘要</summary><div class="memory-stat-text">${escapeHtml(mem.summary)}</div></details>` : ''}`;
+      ${mem.summary ? `<details class="memory-stat-details"><summary>查看模型正在使用的记忆摘要</summary><div class="memory-stat-text">${escapeHtml(mem.summary)}</div><div class="memory-actions"><button type="button" data-memory-action="edit">编辑摘要</button> <button type="button" data-memory-action="clear">清除摘要并恢复原文</button></div></details>` : ''}
+      <p class="memory-hint">摘要是可能出错的历史背景，不是当前指令；原文始终保留。清除后下次达到阈值会重新整理。</p>`;
+    els.memoryStats.querySelector('[data-memory-action="edit"]')?.addEventListener('click', editConversationMemory);
+    els.memoryStats.querySelector('[data-memory-action="clear"]')?.addEventListener('click', clearConversationMemory);
   } else {
     els.memoryStats.hidden = true;
     els.memoryStats.innerHTML = '';
   }
+}
+async function editConversationMemory() {
+  const conv = getActive(); if (!conv || !conv.id || conv.id.startsWith('local_')) return;
+  if (state.isStreaming) { showToast('正在生成回答，请先停止或等待完成'); return; }
+  const current = conv.memory?.summary || '';
+  const next = window.prompt('编辑模型使用的历史背景摘要（最多 32000 字符）。它只作背景资料，不会删除原始消息；留空并确定将清除摘要。', current);
+  if (next === null) return;
+  try {
+    const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/memory`, { method: 'POST', body: { summary: next } });
+    conv.memory = res.memory; renderStats(); saveCache(); showToast(res.memory.summary ? '记忆摘要已更新，下一轮生效' : '摘要已清除，原始消息将在后续上下文恢复使用');
+  } catch (err) { showToast(err?.message || '更新摘要失败'); }
+}
+async function clearConversationMemory() {
+  const conv = getActive(); if (!conv || !conv.id || conv.id.startsWith('local_')) return;
+  if (state.isStreaming) { showToast('正在生成回答，请先停止或等待完成'); return; }
+  if (!window.confirm('确定清除当前记忆摘要并恢复全部原始消息作为上下文吗？原始聊天记录不会删除，下一次达到压缩阈值会重新自动整理。')) return;
+  try {
+    const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/memory`, { method: 'DELETE' });
+    conv.memory = res.memory; renderStats(); saveCache(); showToast('摘要已清除；原始消息保留，下次达到阈值会重建');
+  } catch (err) { showToast(err?.message || '清除摘要失败'); }
 }
 
 // ============================ 消息渲染 ============================
@@ -1293,27 +1316,42 @@ async function reconcileGenerationSnapshot() {
   const id = conv.id;
   const schedule = (ms) => { if (generationSnapshotTimer) clearTimeout(generationSnapshotTimer); generationSnapshotTimer = setTimeout(() => { reconcileGenerationSnapshot(); }, ms); };
   try {
-    const data = await api(`/api/conversations/${encodeURIComponent(id)}/generation`);
+    const savedCursor = conv._snapshotPending && Number.isSafeInteger(conv._snapshotCursor) && conv._snapshotCursor >= 0 ? conv._snapshotCursor : null;
+    const data = await api(`/api/conversations/${encodeURIComponent(id)}/generation${savedCursor !== null ? `?afterChunkId=${savedCursor}` : ''}`);
     if (!state.token || document.hidden || state.activeId !== id) return;
     const gen = data.generation;
-    if (!gen) { if (conv._snapshotPending) { conv._snapshotPending = false; await syncConversation(id); } return; }
+    if (!gen) { conv._snapshotCursor = null; conv._snapshotJobId = null; conv._snapshotPollMs = 0; if (conv._snapshotPending) { conv._snapshotPending = false; await syncConversation(id); } return; }
     if (gen.status === 'running') {
       if (state.isStreaming && state.streamingConvId === id) return;
+      const sameJob = savedCursor !== null && conv._snapshotJobId === gen.id;
       conv._snapshotPending = true;
       let tail = conv.messages[conv.messages.length - 1];
       if (!tail || tail.role !== 'assistant' || !tail._snapshot) { tail = { role: 'assistant', content: '', reasoning: '', pending: true, modelId: gen.modelId || conv.modelId, createdAt: gen.createdAt, _snapshot: true }; conv.messages.push(tail); }
-      tail.content = gen.content || ''; tail.reasoning = gen.reasoning || ''; tail.pending = true; tail.aborted = false; tail.errorCode = null; tail.errorMessage = null;
-      renderMessages(); renderStats(); updateSendState(); saveCache(); schedule(1200); return;
+      if (sameJob && gen.incremental && !gen.reset) {
+        // 新协议只追加游标之后的新增块；旧后端无 incremental 时仍用完整 content 覆盖。
+        tail.content += gen.delta?.content || ''; tail.reasoning += gen.delta?.reasoning || '';
+      } else { tail.content = gen.incremental ? (gen.delta?.content || '') : (gen.content || ''); tail.reasoning = gen.incremental ? (gen.delta?.reasoning || '') : (gen.reasoning || ''); }
+      if (Number.isSafeInteger(gen.nextCursor)) conv._snapshotCursor = gen.nextCursor;
+      conv._snapshotJobId = gen.id;
+      const previousPoll = Number(conv._snapshotPollMs) || 800;
+      // 首轮较快让用户看到进度，随后自适应退避到约3秒；游标仍保证不丢失、不重复块。
+      conv._snapshotPollMs = Math.min(3000, Math.max(800, Math.round(previousPoll * 1.35)));
+      tail.pending = true; tail.aborted = false; tail.errorCode = null; tail.errorMessage = null;
+      renderMessages(); renderStats(); updateSendState(); saveCache(); schedule(conv._snapshotPollMs); return;
     }
     if (gen.status === 'interrupted') {
+      conv._snapshotCursor = null; conv._snapshotJobId = null; conv._snapshotPollMs = 0;
       if (gen.messageId) { conv._snapshotPending = false; await syncConversation(id); showToast('主机已重启，已保留中断前保存的部分回答，可重新生成', { duration: 3600 }); return; }
       let tail = conv.messages[conv.messages.length - 1];
       if (!tail || tail.role !== 'assistant' || tail.errorCode !== 'host_restarted') { tail = { role: 'assistant', content: '', reasoning: '', pending: false, createdAt: gen.completedAt || Date.now(), aborted: true, finishReason: 'interrupted', errorCode: 'host_restarted', errorMessage: '上次回答在保存内容前被主机重启中断，没有可恢复的正文，可重新生成。', _snapshot: true }; conv.messages.push(tail); }
       renderMessages(); renderStats(); updateSendState(); saveCache(); return;
     }
     if (['completed', 'aborted', 'failed'].includes(gen.status)) {
-      if (conv._snapshotPending || gen.messageId) { conv._snapshotPending = false; await syncConversation(id); }
-      if (gen.status === 'completed' && state.activeId === id) showToast('后台回答已完成，已同步到手机');
+      conv._snapshotCursor = null; conv._snapshotJobId = null; conv._snapshotPollMs = 0;
+      const wasBackgroundPending = !!conv._snapshotPending;
+      if (wasBackgroundPending || gen.messageId) { conv._snapshotPending = false; await syncConversation(id); }
+      // 只有本机曾显示过后台运行占位才提示一次；前台实时完成的回答切回页面不再重复弹提示。
+      if (gen.status === 'completed' && wasBackgroundPending && state.activeId === id) showToast('后台回答已完成，已同步到手机');
       return;
     }
   } catch (err) {
@@ -1601,8 +1639,10 @@ async function finishTrustedAuth(data, { register = false, deviceName, username,
   const ok = await refreshHealth({ manual: false });
   if (!ok) throw new Error('已登录，但读取账户信息失败，请重试。');
   state.health = 'ready'; saveCache(); renderAll(); showApp();
+  state.booted = true;
   showToast(register ? `注册成功，已登录账户「${state.account.username}」` : `欢迎回来，${state.account.username}`, { duration: 2800 });
   await loadConversationsFromServer();
+  await reconcileGenerationSnapshot();
 }
 /** 原生 Android：用不可导出 Keystore 私钥签服务器随机挑战；服务器只验已配对公钥。 */
 async function requestNativeTrustedAuth() {
@@ -1712,7 +1752,9 @@ async function retryOffline() {
     updateConnFromModels();
     renderAll();
     showApp();
+    state.booted = true;
     await loadConversationsFromServer();
+    await reconcileGenerationSnapshot();
   } else if (state.token) {
     showOffline();
   }

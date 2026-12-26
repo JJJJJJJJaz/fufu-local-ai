@@ -214,6 +214,14 @@ export function createGateway(options = {}) {
   let guiRestoreBusy = false;
   // 正在生成回答的会话（只在电脑端进程内）：HTTP 连接断开不等于任务取消；显式 Stop 才中止上游。
   const activeGenerations = new Map();
+  /** 永久删除前先取消目标生成并等待收尾，避免无主任务继续消耗上游。 */
+  async function stopGenerationTargets(predicate) {
+    const targets = [...activeGenerations.values()].filter(predicate);
+    for (const entry of targets) { try { entry.abort(); } catch { /* ignore */ } }
+    if (!targets.length) return;
+    const deadline = Date.now() + 1500;
+    while (Date.now() < deadline) { const live = new Set(activeGenerations.values()); if (!targets.some((entry) => live.has(entry))) return; await new Promise((resolve) => setTimeout(resolve, 15)); }
+  }
   let shuttingDown = false;
   let completedSinceMaintenance = 0;
   const maintenanceInterval = setInterval(() => { try { store.pruneGenerationJobs({ retentionMs: Math.max(60_000, Number(env.FUFU_JOB_RETENTION_MS) || 7 * 24 * 60 * 60_000) }); store.maintenance(); } catch (err) { logger.warn?.('[fufu] periodic maintenance failed:', err?.message || err); } }, Math.max(5000, Number(env.FUFU_MAINTENANCE_INTERVAL_MS) || 30 * 60_000)); maintenanceInterval.unref?.();
@@ -799,6 +807,7 @@ export function createGateway(options = {}) {
       if (!target) throw new HttpError(404, 'account_not_found', '账户不存在或已被删除。');
       // 产品安全规则：手机端管理员只能删除普通账户；管理员账户只允许电脑端管理密钥删除。
       if (target.role === 'admin') throw new HttpError(403, 'admin_delete_desktop_only', '管理员账户只能由电脑端删除；手机端管理员不能删除管理员账户（包括自己）。');
+      await stopGenerationTargets((entry) => entry.accountId === target.id);
       const removed = store.deleteAccount(target.id);
       if (!removed) throw new HttpError(404, 'account_not_found', '账户不存在或已被删除。');
       store.addEvent({
@@ -856,10 +865,32 @@ export function createGateway(options = {}) {
         return sendJson(res, 200, { conversation: publicConversation(updated) });
       }
       if (method === 'DELETE') {
+        await stopGenerationTargets((entry) => entry.accountId === conv.account_id && entry.conversationId === conv.id);
         store.deleteConversation(conv.id);
         store.addEvent({ deviceId: session.device.id, type: 'conversation.deleted', level: 'warn', message: `账户「${session.account.username}」删除了对话「${conv.title}」` });
         return sendJson(res, 200, { ok: true });
       }
+    }
+
+    m = /^\/api\/conversations\/([A-Za-z0-9_]+)\/memory$/.exec(pathname);
+    if (m && (method === 'POST' || method === 'DELETE')) {
+      const session = authSession(req); const conv = requireOwnedConversation(m[1], session.account.id);
+      if (activeGenerations.has(conv.id)) throw new HttpError(409, 'memory_busy', '这段对话正在生成或整理记忆，请停止或等待完成后再编辑摘要。');
+      const now = Date.now(); let action; let nextSummary = ''; let oldSummary = conv.summary || '';
+      if (method === 'POST') {
+        const body = await readJson(req, 160000);
+        if (typeof body.summary !== 'string') throw new HttpError(400, 'invalid_memory_summary', '摘要必须是文本。');
+        nextSummary = body.summary.trim();
+        if (nextSummary.length > 32000) throw new HttpError(413, 'memory_summary_too_long', '摘要过长，请控制在 32000 字符以内。');
+        if (nextSummary) { store.setConversationMemory(conv.id, { summary: nextSummary, summaryTokens: estimateTokens(nextSummary), now }); action = 'conversation.memory.edited'; }
+        else { store.clearConversationMemory(conv.id, { now }); action = 'conversation.memory.cleared'; }
+      } else {
+        store.clearConversationMemory(conv.id, { now }); action = 'conversation.memory.cleared';
+      }
+      const updated = store.getConversation(conv.id);
+      const digest = (text) => crypto.createHash('sha256').update(String(text || '')).digest('hex').slice(0, 16);
+      store.addEvent({ ts: now, deviceId: session.device.id, conversationId: conv.id, type: action, level: 'warn', message: action === 'conversation.memory.edited' ? '账户手动编辑了会话记忆摘要；原始消息未删除' : '账户清除了会话记忆摘要并恢复全部原始消息作为上下文；下次达到阈值时重建', data: { actorAccountId: session.account.id, action: action === 'conversation.memory.edited' ? 'manual_edit' : 'clear', previousHash: digest(oldSummary), nextHash: digest(nextSummary), nextLength: nextSummary.length, rawMessagesPreserved: true } });
+      return sendJson(res, 200, { ok: true, conversation: publicConversation(updated), memory: publicConversation(updated).memory });
     }
 
     m = /^\/api\/conversations\/([A-Za-z0-9_]+)\/generation$/.exec(pathname);
@@ -867,10 +898,19 @@ export function createGateway(options = {}) {
       const session = authSession(req); requireOwnedConversation(m[1], session.account.id);
       const job = store.db.prepare('SELECT * FROM generation_jobs WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 1').get(m[1]);
       if (!job) return sendJson(res, 200, { ok: true, generation: null });
-      let content = ''; let reasoning = '';
-      if (job.status === 'running') ({ content, reasoning } = store.getGenerationSnapshot(job));
-      else if (job.message_id) { const msg = store.getMessage(job.message_id); content = msg?.content || ''; reasoning = msg?.reasoning || ''; }
-      return sendJson(res, 200, { ok: true, generation: { id: job.id, status: job.status, active: job.status === 'running', content, reasoning, createdAt: job.created_at, updatedAt: job.updated_at, completedAt: job.completed_at || null, finishReason: job.finish_reason || null, errorCode: job.error_code || null, errorMessage: job.error_message || null, messageId: job.message_id || null } });
+      let content = ''; let reasoning = ''; let nextCursor = 0; let reset = false; let incremental = false; const rawCursor = url.searchParams.get('afterChunkId');
+      if (rawCursor !== null && (!/^\d{1,15}$/.test(rawCursor))) throw new HttpError(400, 'invalid_snapshot_cursor', '快照游标必须是非负整数。');
+      if (job.status === 'running') {
+        if (rawCursor !== null) {
+          incremental = true; const afterId = Number(rawCursor); const maxCursor = store.getGenerationCursor(job);
+          // 兼容旧版整段快照任务或游标超前（数据库恢复）：重置一次完整快照，不由旧游标静默漏文本。
+          if (afterId > maxCursor || (maxCursor === 0 && (job.content || job.reasoning))) { const full = store.getGenerationSnapshot(job); content = full.content; reasoning = full.reasoning; nextCursor = maxCursor; reset = true; }
+          else { const delta = store.getGenerationDelta(job, afterId); content = delta.content; reasoning = delta.reasoning; nextCursor = delta.nextCursor; }
+        } else { ({ content, reasoning } = store.getGenerationSnapshot(job)); nextCursor = store.getGenerationCursor(job); }
+      } else if (job.message_id) { const msg = store.getMessage(job.message_id); content = msg?.content || ''; reasoning = msg?.reasoning || ''; }
+      const generation = { id: job.id, status: job.status, active: job.status === 'running', content, reasoning, nextCursor, createdAt: job.created_at, updatedAt: job.updated_at, completedAt: job.completed_at || null, finishReason: job.finish_reason || null, errorCode: job.error_code || null, errorMessage: job.error_message || null, messageId: job.message_id || null };
+      if (incremental) { generation.incremental = true; generation.reset = reset; generation.delta = { content, reasoning }; generation.content = ''; generation.reasoning = ''; }
+      return sendJson(res, 200, { ok: true, generation });
     }
 
     if (pathname === '/api/chat/stop' && method === 'POST') {
@@ -898,12 +938,9 @@ export function createGateway(options = {}) {
     const memberDailyLimit = Math.max(0, Math.floor(Number(env.FUFU_MEMBER_DAILY_TOKEN_LIMIT) || 0));
     const memberConcurrency = Math.max(0, Math.floor(Number(env.FUFU_MEMBER_CONCURRENCY) || 0));
     const memberModels = String(env.FUFU_MEMBER_MODELS || '').split(',').map((s) => s.trim()).filter(Boolean);
+    let usageReserved = 0; let usageDay = null; let summaryBilledTokens = 0; let summaryBilledEstimated = false; let summaryFailedEstimatedTokens = 0; let failedAttemptEstimate = 0;
+    let usage = null;
     if (isMember && memberConcurrency > 0 && [...activeGenerations.values()].filter((e) => e.accountId === account.id).length >= memberConcurrency) throw new HttpError(429, 'account_concurrency_limit', '该账户正在生成的任务已达上限，请等待完成或停止后再试。');
-    if (isMember && memberDailyLimit > 0) {
-      const today = new Date(); today.setHours(0, 0, 0, 0);
-      const used = Number(store.db.prepare("SELECT COALESCE(SUM(m.total_tokens),0) AS n FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.account_id = ? AND m.role = 'assistant' AND m.created_at >= ?").get(account.id, today.getTime()).n || 0);
-      if (used >= memberDailyLimit) throw new HttpError(429, 'member_daily_token_limit', `该账户今日用量已达上限（${used}/${memberDailyLimit} tokens），请明天再试或联系管理员。`);
-    }
     const now = Date.now();
     const regenerate = body.regenerate === true;
     let conv = null;
@@ -915,12 +952,6 @@ export function createGateway(options = {}) {
 
     let model;
     const requestedModelId = typeof body.modelId === 'string' && body.modelId ? body.modelId : null;
-    if (isMember && memberModels.length) {
-      const allowed = config.listModels().filter((m) => m.enabled && memberModels.includes(m.id));
-      if (!allowed.length) throw new HttpError(403, 'member_model_not_allowed', '管理员尚未向普通成员开放任何可用模型。');
-      if (requestedModelId && !allowed.some((m) => m.id === requestedModelId)) throw new HttpError(403, 'member_model_not_allowed', '管理员未向普通成员开放该模型，请选择其他已启用模型。');
-      if (!requestedModelId && !allowed.some((m) => m.id === conv?.model_id)) model = allowed.find((m) => m.isDefault) || allowed[0];
-    }
     if (requestedModelId) {
       model = config.getEnabledModel(requestedModelId);
       if (!model) throw new HttpError(400, 'model_not_available', '所选模型未在电脑端启用，请重新选择。');
@@ -930,7 +961,13 @@ export function createGateway(options = {}) {
       model = config.getEnabledModel();
     }
     if (!model) throw new HttpError(400, 'model_not_available', '电脑端还没有启用可用的模型，请先在电脑上配置。');
-    if (isMember && memberModels.length && !memberModels.includes(model.id)) throw new HttpError(403, 'member_model_not_allowed', '管理员未向普通成员开放该模型，请选择其他已启用模型。');
+    // 白名单必须在全局/会话模型解析之后应用，否则自动选择会被后面的默认模型覆盖。
+    if (isMember && memberModels.length) {
+      const allowed = config.listModels().filter((m) => m.enabled && memberModels.includes(m.id));
+      if (!allowed.length) throw new HttpError(403, 'member_model_not_allowed', '管理员尚未向普通成员开放任何可用模型。');
+      if (requestedModelId) { if (!allowed.some((m) => m.id === requestedModelId)) throw new HttpError(403, 'member_model_not_allowed', '管理员未向普通成员开放该模型，请选择其他已启用模型。'); }
+      else if (!allowed.some((m) => m.id === model.id)) model = allowed.find((m) => m.isDefault) || allowed[0];
+    }
     if (conv && activeGenerations.has(conv.id)) throw new HttpError(409, 'generation_in_progress', '这段对话正在生成回答，请等待完成或先停止当前任务；不能同时提交两条。');
 
     const generationJobId = randomId('gen', 10); const generationStartedAt = Date.now(); let userMsgId = null;
@@ -957,6 +994,17 @@ export function createGateway(options = {}) {
       if (conv.title === '新对话' && store.getMessages(conv.id).filter((r) => r.role === 'user').length === 1) patch.title = deriveTitle(text);
       store.updateConversation(conv.id, patch, now);
       conv = store.getConversation(conv.id);
+    }
+    if (isMember && memberDailyLimit > 0) {
+      usageDay = Store.usageDayKey(generationStartedAt);
+      const ledger = store.getDailyUsage(account.id, usageDay); const available = memberDailyLimit - ledger.tokens - ledger.reserved;
+      if (available <= 0) throw new HttpError(429, 'member_daily_token_limit', `该账户今日用量或已预留额度已达上限（${ledger.tokens}/${memberDailyLimit} tokens，${ledger.reserved} reserved），请明天再试或联系管理员。`);
+      // 预留输出预算 + 对当前摘要与有效历史/输入的保守估算（可配置系数），并发不能同时挤占同一份额度。
+      const estimateFactor = Math.min(4, Math.max(1, Number(env.FUFU_TOKEN_ESTIMATE_FACTOR) || 1.25));
+      const promptEstimate = estimateOutboundTokens(conv.summary || '', validMemoryRows(store.getMessagesAfter(conv.id, conv.summary_until_id || 0)));
+      const desired = Math.max(1, Math.floor(Number(model.maxTokens) || 1024)) + Math.ceil(promptEstimate * estimateFactor);
+      usageReserved = Math.min(memberDailyLimit, desired, available);
+      store.reserveDailyUsage(account.id, usageDay, usageReserved, generationStartedAt);
     }
     if (!store.startGenerationJob({ id: generationJobId, conversationId: conv.id, accountId: account.id, modelId: model.id, now: generationStartedAt })) throw new HttpError(409, 'generation_in_progress', '这段对话正在生成回答，不能同时提交两条。');
     store.db.exec('COMMIT');
@@ -991,7 +1039,7 @@ export function createGateway(options = {}) {
     const heartbeat = setInterval(() => { if (res.writableEnded || res.destroyed || clientGone) return; if (res.writableLength > maxSseBuffer) { clientGone = true; try { res.destroy(); } catch { /* ignore */ } return; } try { res.write(': ping\n\n'); } catch { clientGone = true; } }, heartbeatMs); heartbeat.unref?.();
     const onClose = () => { clientGone = true; if (!backgroundMode && activeAbort && !shuttingDown) { try { activeAbort.abort(); } catch { /* ignore */ } } };
     res.on('close', onClose);
-    const generationEntry = { id: generationJobId, accountId: account.id, backgroundMode, abort: () => { stopRequested = true; if (activeAbort) { try { activeAbort.abort(); } catch { /* ignore */ } } } };
+    const generationEntry = { id: generationJobId, accountId: account.id, conversationId: conv.id, backgroundMode, abort: () => { stopRequested = true; if (activeAbort) { try { activeAbort.abort(); } catch { /* ignore */ } } } };
     activeGenerations.set(conv.id, generationEntry);
     let generationFinalized = false;
     try {
@@ -1050,6 +1098,7 @@ export function createGateway(options = {}) {
             compressedMessages = split.compressedRows.length;
             summaryTokens = newTokens;
             compressionUsage = result.usage;
+            summaryBilledTokens = Math.max(0, Number(result.usage?.totalTokens) || 0); summaryBilledEstimated = !!result.usage?.estimated;
             summaryElapsedMs = result.elapsedMs;
             const estAfter = estimateOutboundTokens(conv.summary || '', activeRows);
             sse({
@@ -1068,6 +1117,9 @@ export function createGateway(options = {}) {
             });
           } catch (err) {
             clearTimeout(opTimer);
+            // 摘要请求已发起但失败且没有 usage：按历史摘要+归档原文+最小开销估算，标为估算值，防止失败重试完全免费。
+            summaryFailedEstimatedTokens = Math.ceil(estimateTokens(conv.summary || '') + split.compressedRows.reduce((n, r) => n + estimateTokens(r.content || ''), 0) + 256);
+            summaryBilledEstimated = true;
             if ((!clientGone || backgroundMode) && !stopRequested) {
               const reason = opTimedOut ? '整理超时' : (err?.message || '整理模型调用失败');
               fallbackUsed = true;
@@ -1094,7 +1146,7 @@ export function createGateway(options = {}) {
     const started = performance.now();
     let content = '';
     let reasoning = '';
-    let usage = null;
+    usage = null;
     let finishReason = null;
     let ttftMs = null;
     let firstToken = false;
@@ -1152,6 +1204,8 @@ export function createGateway(options = {}) {
     else if (isAborted) outcome = 'aborted';
 
     if (!usage && (content || reasoning)) usage = estimateUsage(outboundMessages, content, reasoning);
+    // 上游/超时失败且没有任何 usage：已发起的请求按本地估算保守入账并标 estimated；连接直接失败也可能偏高。
+    if (!usage && outcome !== 'ok') failedAttemptEstimate = Math.max(1, estimateUsage(outboundMessages, '', '').totalTokens);
     const completedAt = Date.now();
     const jobFinalStatus = outcome === 'ok' ? 'completed' : outcome === 'aborted' ? 'aborted' : 'failed';
     let assistantId;
@@ -1164,7 +1218,8 @@ export function createGateway(options = {}) {
         aborted: outcome === 'aborted', errorCode, errorMessage, usage
       });
       store.finishGenerationJob(generationJobId, { status: jobFinalStatus, finishReason: outcome, errorCode, errorMessage, messageId: assistantId, now: completedAt });
-      store.db.exec('COMMIT'); generationFinalized = true;
+      if (usageReserved > 0) { const mainTokens = Math.max(0, Number(usage?.totalTokens) || 0); const charged = mainTokens + summaryBilledTokens + summaryFailedEstimatedTokens + failedAttemptEstimate; store.settleDailyUsage(account.id, usageDay, usageReserved, charged, completedAt, (usage?.estimated ? mainTokens : 0) + (summaryBilledEstimated ? summaryBilledTokens : 0) + summaryFailedEstimatedTokens + failedAttemptEstimate); }
+      store.db.exec('COMMIT'); generationFinalized = true; usageReserved = 0;
     } catch (finalizeErr) { try { store.db.exec('ROLLBACK'); } catch { /* ignore */ } logError('[fufu] finalize generation failed:', finalizeErr?.message || finalizeErr); throw finalizeErr; }
     completedSinceMaintenance++;
     if (completedSinceMaintenance >= Math.max(1, Number(env.FUFU_MAINTENANCE_EVERY_JOBS) || 50)) {
@@ -1205,6 +1260,7 @@ export function createGateway(options = {}) {
       try { res.removeListener('close', onClose); } catch { /* ignore */ }
       if (activeGenerations.get(conv.id) === generationEntry) activeGenerations.delete(conv.id);
       if (!generationFinalized) { try { store.finishGenerationJob(generationJobId, { status: 'failed', errorCode: 'generation_finalize_failed', errorMessage: '生成收尾失败，已释放任务；请检查磁盘或数据库状态后重试。', now: Date.now() }); } catch (cleanupErr) { logError('[fufu] best-effort job cleanup failed:', cleanupErr?.message || cleanupErr); } }
+      if (usageReserved > 0) { try { const mainTokens = Math.max(0, Number(usage?.totalTokens) || 0); const charged = mainTokens + summaryBilledTokens + summaryFailedEstimatedTokens + failedAttemptEstimate; store.settleDailyUsage(account.id, usageDay, usageReserved, charged, Date.now(), (usage?.estimated ? mainTokens : 0) + (summaryBilledEstimated ? summaryBilledTokens : 0) + summaryFailedEstimatedTokens + failedAttemptEstimate); usageReserved = 0; } catch (usageErr) { logError('[fufu] daily usage settlement failed:', usageErr?.message || usageErr); } }
       if (!res.writableEnded && !res.destroyed) { try { res.end(); } catch { /* ignore */ } }
     }
   }
@@ -1434,6 +1490,7 @@ export function createGateway(options = {}) {
       if (existing.role === 'admin' && existing.disabled_at === null && store.countActiveAdmins(existing.id) === 0) {
         throw new HttpError(400, 'last_admin', '不能删除最后一个可用的管理员账户。');
       }
+      await stopGenerationTargets((entry) => entry.accountId === existing.id);
       const removed = store.deleteAccount(existing.id);
       if (!removed) throw new HttpError(404, 'account_not_found', '账户不存在或已被删除。');
       const c = removed.counts;
@@ -1500,6 +1557,7 @@ export function createGateway(options = {}) {
         return sendJson(res, 200, { conversation: { ...publicConversation(conv), messageCount: messages.length, deviceName: device?.name || '历史设备', accountUsername: owner?.username || '未知账户' }, messages });
       }
       if (method === 'DELETE') {
+        await stopGenerationTargets((entry) => entry.accountId === conv.account_id && entry.conversationId === conv.id);
         store.deleteConversation(conv.id);
         store.addEvent({ deviceId: conv.device_id, conversationId: conv.id, type: 'conversation.purged', level: 'warn', message: `电脑端清理了对话「${conv.title}」` });
         return sendJson(res, 200, { ok: true });
@@ -1760,6 +1818,7 @@ export function createGateway(options = {}) {
   });
 
   return {
+    getActiveGenerationCount: () => activeGenerations.size,
     server, config, store, dataDir, env, adminToken, adminTokenFile,
     async listen(port = 8787, host = '127.0.0.1') {
       const normalizedHost = String(host || '').replace(/^::ffff:/, '');
