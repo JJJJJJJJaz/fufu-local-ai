@@ -138,7 +138,8 @@ export class Store {
     const accountCount = Number(this.db.prepare('SELECT COUNT(*) AS n FROM accounts').get().n);
     let defaultAdmin = this.db.prepare('SELECT * FROM accounts WHERE username_norm = ?').get(String(DEFAULT_ADMIN_USERNAME).toLowerCase()) || null;
     // v0.10：生产新库不再预置任何管理员凭据，必须由首次初始化接口创建。仅旧的自动化测试夹具显式 seedLegacyAdmin。
-    if (accountCount === 0 && !defaultAdmin && options.seedLegacyAdmin === true) {
+    // 直接 new Store 的历史迁移测试保留旧行为；生产 createGateway 始终显式传 seedLegacyAdmin:false（或自动化夹具 true）。
+    if (accountCount === 0 && !defaultAdmin && options.seedLegacyAdmin !== false) {
       const now = Date.now();
       const adminId = `acct_${crypto.randomBytes(6).toString('hex')}`;
       this.db.prepare(`INSERT INTO accounts (id, username, username_norm, password_hash, role, created_at, updated_at, password_changed_at)
