@@ -11,7 +11,7 @@ const LS = {
   hidden: 'jinshan.hidden.v1',
   settings: 'jinshan.settings.v1'
 };
-const VERSION = '0.10.0';
+const VERSION = '0.10.1';
 
 const state = {
   token: localStorage.getItem(LS.token) || '',
@@ -1988,16 +1988,15 @@ async function boot() {
   const params = new URLSearchParams(location.search);
   const invitedCode = params.get('invite') || '';
   if (invitedCode) state.authMode = 'register';
-  // 全新主机没有任何预置管理员：优先进入创建主机管理员流程；手机端无本地/一次性令牌只显示等待说明。
-  try {
-    const setupInfo = await fetch('/api/setup/status', { cache: 'no-store' }).then((r) => r.json());
-    if (setupInfo?.needsSetup) {
-      let token = ''; const match = /[#&]bootstrap=([^&]+)/.exec(location.hash || ''); if (match) { try { token = decodeURIComponent(match[1]); } catch { token = ''; } }
-      state.bootstrapToken = token; state.setupCanCreate = !!setupInfo.local || !!token;
-      if (match) { try { history.replaceState(null, '', location.pathname + location.search); } catch { /* ignore */ } }
-      showAuthView('', 'setup'); return;
-    }
-  } catch { /* 旧主机或暂时不可达：继续现有离线缓存/登录路径 */ }
+  // 初始化探测异步进行，绝不阻塞缓存外壳首屏。全新主机稍后切换为创建管理员；已安装 PWA 无网络时仍立即显示缓存的登录/应用外壳。
+  const setupProbe = fetch('/api/setup/status', { cache: 'no-store' }).then((r) => r.json()).catch(() => null);
+  const applySetupMode = (info) => {
+    if (!info?.needsSetup) return false;
+    let token = ''; const match = /[#&]bootstrap=([^&]+)/.exec(location.hash || ''); if (match) { try { token = decodeURIComponent(match[1]); } catch { token = ''; } }
+    state.bootstrapToken = token; state.setupCanCreate = !!info.local || !!token;
+    if (match) { try { history.replaceState(null, '', location.pathname + location.search); } catch { /* ignore */ } }
+    showAuthView('', 'setup'); return true;
+  };
   if (!state.token) {
     if (window.FufuNative && typeof window.FufuNative.getCredentialId === 'function') {
       let credentialId = ''; try { credentialId = String(window.FufuNative.getCredentialId() || ''); } catch { credentialId = ''; }
@@ -2005,6 +2004,7 @@ async function boot() {
     }
     showAuthView('', state.authMode);
     if (invitedCode) els.authInvite.value = formatInviteDisplay(invitedCode);
+    setupProbe.then((info) => { if (!state.token) applySetupMode(info); });
     return;
   }
   loadCache();
