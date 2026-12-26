@@ -23,7 +23,7 @@ test('LAN 访问必须显式 opt-in：默认回环不发布任何地址；0.0.0.
     assert.equal(ov.lan.enabled, true);
     assert.ok(Array.isArray(ov.lan.urls));
     for (const u of ov.lan.urls) {
-      assert.match(u, new RegExp(`^http://(?:10|192\\.168|172\\.(?:1[6-9]|2\\d|3[01]))\\.\\d+\\.\\d+:${addr.port}/$`));
+      assert.match(u, new RegExp(`^http://(?:10(?:\\.\\d+){3}|192\\.168\\.\\d+\\.\\d+|172\\.(?:1[6-9]|2\\d|3[01])\\.\\d+\\.\\d+):${addr.port}/$`));
     }
     // 回环控制台保持可用且仍受管理密钥保护；LAN 模式不会要求远程用户具备管理密钥才能登录聊天。
     assert.equal((await fetch(base + '/admin')).status, 200);
