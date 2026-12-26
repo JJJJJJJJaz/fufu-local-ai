@@ -41,6 +41,7 @@ jobs:
           node tests/frontend-upgrade.test.mjs
           node tests/security.test.mjs
           node tests/totp.test.mjs
+          node tests/gui-restore.test.mjs
 
   windows-dpapi-and-model-supervisor:
     name: Windows DPAPI / local model supervisor

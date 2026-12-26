@@ -243,9 +243,14 @@ export function listBackups(dataDir) {
   return fs.readdirSync(dir).filter((n) => /^[A-Za-z0-9._-]+\.tar\.gz$/.test(n)).map((name) => {
     const st = fs.statSync(path.join(dir, name));
     const kind = name.startsWith('pre-migration-') ? 'pre-migration' : name.startsWith('pre-restore-') ? 'pre-restore' : 'manual';
-    let encrypted = false;
-    try { const fd = fs.openSync(path.join(dir, name), 'r'); const head = Buffer.alloc(8); fs.readSync(fd, head, 0, 8, 0); fs.closeSync(fd); encrypted = isEncryptedBackupBytes(head); } catch { /* ignore */ }
-    return { name, size: st.size, modifiedAt: st.mtimeMs, kind, encrypted };
+    let encrypted = false; let encryptionMode = 'legacy-or-unknown';
+    try {
+      const fd = fs.openSync(path.join(dir, name), 'r'); const head = Buffer.alloc(9); fs.readSync(fd, head, 0, 9, 0); fs.closeSync(fd);
+      encrypted = isEncryptedBackupBytes(head.subarray(0, 8));
+      if (encrypted) encryptionMode = head[8] === 1 ? 'machine' : head[8] === 2 ? 'passphrase' : 'unsupported';
+      else if (head[0] === 0x1f && head[1] === 0x8b) encryptionMode = 'legacy-plaintext';
+    } catch { /* ignore */ }
+    return { name, size: st.size, modifiedAt: st.mtimeMs, kind, encrypted, encryptionMode };
   }).sort((a, b) => b.modifiedAt - a.modifiedAt);
 }
 
@@ -314,6 +319,25 @@ export function restoreBackup(dataDir, archivePath, { confirm = false, passphras
     }
     return { ok: true, restored, sourceCreatedAt: manifest.createdAt, sourceVersion: manifest.appVersion, safetyBackup: safety?.name || null, encrypted, encryptionMode };
   } finally { try { fs.rmSync(stage, { recursive: true, force: true }); } catch { /* ignore */ } }
+}
+
+/**
+ * 图形化恢复的托管执行器：先正常关闭已验签且停止接单的网关（释放 SQLite 与 gateway.lock），
+ * 再走与离线 CLI 相同的 pre-restore → 原子替换/失败回滚路径；无论成败写脱敏恢复报告，由 Electron 重启网关。
+ */
+export async function performManagedRestore(gateway, dataDir, archivePath, { passphrase = null, report = {} } = {}) {
+  const dir = path.resolve(dataDir);
+  let result;
+  try {
+    await gateway.close();
+    const restored = restoreBackup(dir, archivePath, { confirm: true, passphrase });
+    result = { ok: true, at: new Date().toISOString(), backup: report.backup || path.basename(archivePath), sourceCreatedAt: restored.sourceCreatedAt, sourceVersion: restored.sourceVersion, restored: restored.restored, safetyBackup: restored.safetyBackup || null, encryptionMode: restored.encryptionMode || report.encryptionMode || 'unknown' };
+  } catch (err) {
+    result = { ok: false, at: new Date().toISOString(), backup: report.backup || path.basename(archivePath), error: String(err?.message || err).slice(0, 500), message: '恢复失败，已保留或回滚到原数据；请查看恢复报告与日志' };
+  }
+  const reportFile = path.join(dir, 'restore-result.json');
+  try { fs.writeFileSync(reportFile + '.tmp', JSON.stringify(result, null, 2) + '\n', 'utf8'); fs.renameSync(reportFile + '.tmp', reportFile); } catch { /* Electron 仍可根据退出码重启 */ }
+  return result;
 }
 
 /** 在网关创建最早期调用：数据已存在但版本标记不是当前版本时，先备份再加载配置/迁移数据库。 */

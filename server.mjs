@@ -15,7 +15,7 @@ import {
 } from './src/memory.mjs';
 import { protectSecret, unprotectSecret, isProtectedSecret } from './src/dpapi.mjs';
 import { readMobileUpdate, syncBundledMobileUpdate, mobileUpdatePaths } from './src/mobile-update.mjs';
-import { createBackup, listBackups, resolveBackupFile, backupBeforeUpgradeIfNeeded, writeVersionMarker } from './src/backup.mjs';
+import { createBackup, listBackups, resolveBackupFile, performManagedRestore, inspectBackup, backupBeforeUpgradeIfNeeded, writeVersionMarker } from './src/backup.mjs';
 import { getAssistant, publicAssistants } from './src/assistants.mjs';
 import { generateTotpSecret, otpauthUri, verifyTotp, generateRecoveryCodes, hashRecoveryCodes, verifyRecoveryCode } from './src/totp.mjs';
 import {
@@ -207,6 +207,8 @@ export function createGateway(options = {}) {
   const dataDir = path.resolve(options.dataDir || env.JINSHAN_DATA_DIR || path.join(ROOT, 'data'));
   const logger = options.logger || console;
   const staticDir = options.staticDir || PUBLIC_DIR;
+  const onRestoreRequested = typeof options.onRestoreRequested === 'function' ? options.onRestoreRequested : null;
+  let guiRestoreBusy = false;
   // 数据安全优先：旧版本首次被新版本打开时，先做 SQLite 一致性升级前快照，失败则不继续迁移。
   try { backupBeforeUpgradeIfNeeded(dataDir, VERSION, logger); } catch (err) { throw new Error(`升级前自动备份失败，已停止加载以保护原始数据：${err?.message || err}`); }
   const config = new ConfigStore(dataDir, env);
@@ -1301,7 +1303,9 @@ export function createGateway(options = {}) {
     }
 
     if (pathname === '/api/admin/backups' && method === 'GET') {
-      return sendJson(res, 200, { backups: listBackups(dataDir), automaticBeforeUpgrade: true });
+      let lastRestore = null;
+      try { lastRestore = JSON.parse(fs.readFileSync(path.join(dataDir, 'restore-result.json'), 'utf8')); } catch { /* 尚未执行图形化恢复 */ }
+      return sendJson(res, 200, { backups: listBackups(dataDir), automaticBeforeUpgrade: true, lastRestore, guiRestoreAvailable: !!onRestoreRequested });
     }
     if (pathname === '/api/admin/backups' && method === 'POST') {
       const body = await readJson(req, 2048);
@@ -1312,6 +1316,24 @@ export function createGateway(options = {}) {
       catch (err) { throw new HttpError(500, 'backup_failed', err?.message || '创建备份失败'); }
       store.addEvent({ type: 'backup.created', message: `电脑端创建了本地备份 ${backup.name}`, data: { size: backup.size, sha256: backup.sha256, kind: 'manual' } });
       return sendJson(res, 200, { ok: true, backup: { name: backup.name, size: backup.size, sha256: backup.sha256, createdAt: backup.createdAt, manifest: backup.manifest } });
+    }
+    m = /^\/api\/admin\/backups\/([A-Za-z0-9._-]+)\/restore$/.exec(pathname);
+    if (m && method === 'POST') {
+      if (!onRestoreRequested) throw new HttpError(501, 'restore_desktop_required', '图形化在线恢复仅由芙芙桌面启动器托管的网关提供；当前是外部/脚本实例，请退出后用 scripts/fufu-restore.mjs 离线恢复。');
+      if (guiRestoreBusy) throw new HttpError(409, 'restore_busy', '已有恢复任务正在处理，请等待网关重启。');
+      const body = await readJson(req, 8192);
+      if (body.confirm !== true) throw new HttpError(400, 'restore_confirmation_required', '恢复会替换当前数据库与配置，必须明确勾选/确认后重试。');
+      let backupFile;
+      try { backupFile = resolveBackupFile(dataDir, decodeURIComponent(m[1])); } catch (err) { throw new HttpError(404, 'backup_not_found', err?.message || '备份不存在'); }
+      const passphrase = typeof body.passphrase === 'string' && body.passphrase.length ? body.passphrase : null;
+      let verified;
+      try { verified = inspectBackup(backupFile, { passphrase, dataDir }); }
+      catch (err) { throw new HttpError(400, 'backup_verify_failed', `恢复前验证失败，当前数据未改动：${err?.message || err}`); }
+      guiRestoreBusy = true;
+      const report = { backup: path.basename(backupFile), sourceCreatedAt: verified.manifest.createdAt, sourceVersion: verified.manifest.appVersion, encrypted: verified.encrypted, encryptionMode: verified.encryptionMode };
+      try { store.addEvent({ type: 'backup.restore_requested', level: 'warn', message: `电脑端请求图形化恢复备份 ${report.backup}；网关将通过托管重启完成恢复`, data: report }); } catch { /* 审计失败不改变已认证备份，仍交由恢复报告记录 */ }
+      res.on('finish', () => { setTimeout(() => { Promise.resolve(onRestoreRequested({ file: backupFile, passphrase, report })).catch((err) => { logger.error?.('[fufu] GUI restore runner failed:', err?.message || err); guiRestoreBusy = false; }); }, 350); });
+      return sendJson(res, 200, { ok: true, accepted: true, restarting: true, backup: report.backup, verified: { encrypted: verified.encrypted, encryptionMode: verified.encryptionMode, createdAt: verified.manifest.createdAt, appVersion: verified.manifest.appVersion } });
     }
     m = /^\/api\/admin\/backups\/([A-Za-z0-9._-]+)\/download$/.exec(pathname);
     if (m && method === 'GET') {
@@ -1473,7 +1495,12 @@ if (isMain) {
   const host = env.APP_HOST || '127.0.0.1';
   const port = Number(env.APP_PORT || 8787);
   const dataDir = env.JINSHAN_DATA_DIR || path.join(ROOT, 'data');
-  const gw = createGateway({ env, dataDir });
+  // 图形化恢复：仅桌面启动器托管的网关启用。浏览器确认后先正常关闭 HTTP/DB，再离线恢复，最后以退出码 42
+  // 通知 Electron 主进程重新拉起网关并刷新控制台；模型进程不操作。恢复报告写入数据目录，失败时 restoreBackup 自行回滚。
+  const gw = createGateway({ env, dataDir, onRestoreRequested: env.FUFU_MANAGED_RESTORE !== '1' ? null : async ({ file, passphrase, report }) => {
+    await performManagedRestore(gw, dataDir, file, { passphrase, report });
+    process.exit(42);
+  } });
   try {
     const addr = await gw.listen(port, host);
     const ts = probeTailscale();

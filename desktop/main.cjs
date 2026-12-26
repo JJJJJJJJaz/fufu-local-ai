@@ -229,11 +229,16 @@ async function ensureGateway() {
     dbg(`spawn ${nodeExe}`);
     gatewayProcess = spawn(nodeExe, [path.join(APP_ROOT, 'server.mjs')], {
       cwd: APP_ROOT, windowsHide: true, detached: false,
-      env: { ...process.env, APP_HOST: HOST, APP_PORT: String(PORT), JINSHAN_DATA_DIR: DATA_DIR, FUFU_LAN_ADDRESS: LAN_ADDRESS },
+      // FUFU_MANAGED_RESTORE 仅给启动器直接拉起的网关：允许图形化恢复后以退出码42请求主进程重新拉起。
+      env: { ...process.env, APP_HOST: HOST, APP_PORT: String(PORT), JINSHAN_DATA_DIR: DATA_DIR, FUFU_LAN_ADDRESS: LAN_ADDRESS, FUFU_MANAGED_RESTORE: '1' },
       stdio: ['ignore', outFd, errFd]
     });
     try { fs.closeSync(outFd); fs.closeSync(errFd); } catch { /* ignore */ }
-    gatewayProcess.on('exit', (code, signal) => { dbg(`gateway exit code=${code} signal=${signal}`); gatewayProcess = null; });
+    gatewayProcess.on('exit', (code, signal) => {
+      dbg(`gateway exit code=${code} signal=${signal}`); gatewayProcess = null;
+      // 仅启动器自己拉起且明确请求“恢复后重启”的退出码才自动恢复；普通崩溃/用户停止不静默重启。
+      if (code === 42 && gatewayStartedByUs) { gatewayStartedByUs = false; setTimeout(() => { recoverGatewayAfterRestore(); }, 450); }
+    });
     gatewayStartedByUs = true;
     let ready = null;
     for (let i = 0; i < 120; i++) {
@@ -261,6 +266,26 @@ async function stopGatewayFromApp() {
   await new Promise((resolve) => { const timer = setTimeout(resolve, 2500); child.once('exit', () => { clearTimeout(timer); resolve(); }); if (child.exitCode !== null) { clearTimeout(timer); resolve(); } });
   gatewayProcess = null; gatewayStartedByUs = false;
   return { stopped: true };
+}
+
+let gatewayRecovering = false;
+async function recoverGatewayAfterRestore() {
+  if (gatewayRecovering) return;
+  gatewayRecovering = true;
+  try {
+    await ensureGateway();
+    const token = await readAdminToken();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      await mainWindow.loadURL(adminUrl(token));
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+    }
+    dbg('gateway restarted after GUI restore');
+  } catch (err) {
+    lastError = `恢复后重启网关失败：${err?.message || err}`;
+    dbg(`recoverGatewayAfterRestore ERR ${err?.stack || lastError}`);
+    try { dialog.showErrorBox(PRODUCT, lastError); } catch { /* ignore */ }
+  } finally { gatewayRecovering = false; refreshTray(); }
 }
 
 function adminUrl(token) {

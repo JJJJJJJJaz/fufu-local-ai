@@ -98,6 +98,9 @@ const state = {
   accounts: [],
   invitations: [],
   backups: [],
+  lastRestore: null,
+  guiRestoreAvailable: false,
+  restoreBusy: false,
   devices: [],
   conversations: [],
   convDetail: null,
@@ -264,6 +267,8 @@ async function refreshData({ silent = false, withDetail = false } = {}) {
     state.conversations = convRes.conversations || [];
     state.events = eventsRes.events || [];
     state.backups = backupsRes.backups || [];
+    state.lastRestore = backupsRes.lastRestore || null;
+    state.guiRestoreAvailable = !!backupsRes.guiRestoreAvailable;
     state.loading = false;
     updateChrome();
     if (state.view === 'conversations') {
@@ -849,8 +854,9 @@ function settingsHtml() {
           <div class="backup-pass-row"><label for="backupPassphrase"><strong>备份口令（可选）</strong><small>留空使用本机 DPAPI 密钥自动加密，只能在本机恢复；填写至少 8 个字符可导出到新电脑恢复，口令不会上传或保存。</small></label><input id="backupPassphrase" type="password" maxlength="256" autocomplete="new-password" placeholder="跨电脑备份口令（建议 12 位以上）"></div><div class="danger-zone"><button class="btn primary" type="button" data-action="create-backup">${ICON.download}立即创建加密备份</button><button class="btn soft" type="button" data-action="export-all">${ICON.download}仅导出 JSON</button><button class="btn ghost" type="button" data-action="refresh-data">${ICON.refresh}刷新状态</button></div>
           <div class="backup-panel">
             <div class="backup-head"><strong>本地备份 · 可恢复完整聊天</strong><span>新建版本首次启动前自动快照</span></div>
-            ${state.backups.length ? `<div class="backup-list">${state.backups.slice(0, 8).map((b) => `<div class="backup-row"><span class="backup-kind ${esc(b.kind)}">${b.kind === 'pre-migration' ? '升级前自动' : b.kind === 'pre-restore' ? '恢复前自动' : '手动'}</span><div><strong class="mono">${esc(b.name)}</strong><small>${fmtDateTime(b.modifiedAt)} · ${(b.size / 1024).toFixed(1)} KB</small></div><button class="btn ghost small" type="button" data-action="download-backup" data-name="${esc(b.name)}">${ICON.download}下载</button></div>`).join('')}</div>` : `<div class="note-box spaced-sm">还没有本地备份。点击上方按钮可创建包含一致 SQLite 快照、配置与模型自动启动配置的单个加密认证备份文件。</div>`}
-            <div class="note-box spaced-sm"><b>加密与认证：</b>新备份使用 AES-256-GCM 加密并认证完整归档。<b>本机密钥模式</b>的密钥由原电脑 Windows DPAPI 保护，跨电脑无法解密；需要迁移到新电脑时请设置备份口令后导出，恢复时在新电脑的终端通过环境变量 <code>FUFU_BACKUP_PASSPHRASE</code> 提供同一口令。<br><b>恢复：</b>先从系统托盘退出芙芙，在程序目录执行 <code>node scripts/fufu-restore.mjs --data-dir="&lt;数据目录&gt;" --backup="&lt;备份&gt;" --yes</code>。校验/口令认证通过后才会先把当前数据另存为加密的“恢复前自动”快照；失败不改动当前数据。<br><b>隐私：</b>备份不会上传；即使加密，也请把口令与备份分开保管。迁移到新电脑后登录账户与聊天保留，但原 DPAPI 模型 API Key 无法解密，需要重新填写。</div>
+            ${state.lastRestore ? `<div class="note-box spaced-sm backup-report ${state.lastRestore.ok ? 'ok' : 'failed'}"><b>${state.lastRestore.ok ? '上次图形化恢复成功' : '上次图形化恢复失败'}</b>：${esc(state.lastRestore.backup || '')} · ${esc(state.lastRestore.at || '')}${state.lastRestore.ok ? ` · 已恢复 ${esc((state.lastRestore.restored || []).join(', '))} · 恢复前加密快照 ${esc(state.lastRestore.safetyBackup || '无旧数据')}` : ` · ${esc(state.lastRestore.error || state.lastRestore.message || '未知错误')}（原数据已保留或回滚）`}</div>` : ''}
+            ${state.backups.length ? `<div class="backup-list">${state.backups.slice(0, 12).map((b) => { const modeLabel = b.encryptionMode === 'machine' ? '本机 DPAPI 密钥加密' : b.encryptionMode === 'passphrase' ? '口令加密' : '旧版明文（兼容）'; return `<div class="backup-row"><span class="backup-kind ${esc(b.kind)}">${b.kind === 'pre-migration' ? '升级前自动' : b.kind === 'pre-restore' ? '恢复前自动' : '手动'}</span><div><strong class="mono">${esc(b.name)}</strong><small>${fmtDateTime(b.modifiedAt)} · ${(b.size / 1024).toFixed(1)} KB · ${modeLabel}</small></div><div class="backup-buttons"><button class="btn ghost small backup-restore-btn" type="button" data-action="restore-backup" data-name="${esc(b.name)}" data-mode="${esc(b.encryptionMode || '')}" ${(!state.guiRestoreAvailable || state.restoreBusy) ? 'disabled' : ''} title="${state.guiRestoreAvailable ? '校验后由桌面启动器自动关闭并恢复网关' : '图形化恢复仅支持桌面启动器托管的网关'}>${ICON.retry || ICON.refresh}恢复</button><button class="btn ghost small" type="button" data-action="download-backup" data-name="${esc(b.name)}">${ICON.download}下载</button></div></div>`; }).join('')}</div>` : `<div class="note-box spaced-sm">还没有本地备份。点击上方按钮可创建包含一致 SQLite 快照、配置与模型自动启动配置的单个加密认证备份文件。</div>`}
+            <div class="note-box spaced-sm"><b>加密与认证：</b>新备份使用 AES-256-GCM 加密并认证完整归档，列表标明加密模式。<b>图形化恢复</b>仅在芙芙桌面启动器托管的网关可用：点击备份行“恢复”→确认替换范围→服务端先完整验签/认证→网关停止接单并关闭数据库→自动创建加密的“恢复前自动”快照→原子替换并在失败时回滚→网关自动重启并刷新控制台。口令加密备份会单独询问口令，不保存。损坏、篡改、错口令或确认缺失会在改动数据前拒绝；外部脚本实例不提供在线恢复，须退出后离线执行 <code>node scripts/fufu-restore.mjs --data-dir="&lt;数据目录&gt;" --backup="&lt;备份&gt;" --yes</code>。<br><b>隐私与范围：</b>恢复只替换 SQLite、模型配置与本机模型服务配置；当前控制台管理密钥文件保留，旧版中以该管理密钥加密的模型 API Key 仍须同机同 Windows 用户才能解密，跨电脑需重填模型 Key。备份加密口令不会上传或保存，请与备份分开保管。</div>
             <div class="backup-actions"><button class="btn ghost small" type="button" data-action="copy-text" data-text="${esc(`node scripts/fufu-restore.mjs --data-dir="${ov.server.dataDir}" --backup="<备份文件路径>" --yes`)}">${ICON.copy}复制恢复命令</button><span>数据目录：${esc(ov.server.dataDir)}</span></div>
           </div>
         </section>
@@ -1186,8 +1192,10 @@ async function downloadExport() {
 async function createLocalBackup(btn) {
   if (btn) btn.disabled = true;
   try {
-    const passInput = document.getElementById('backupPassphrase'); const passphrase = passInput ? passInput.value : ''; if (passphrase && passphrase.length < 8) { toast('备份口令至少需要 8 个字符；留空则使用本机自动加密'); return; } const res = await api('/api/admin/backups', { method: 'POST', body: { label: '', passphrase: passphrase || undefined } }); if (passInput) passInput.value = '';
-    toast(`本地备份已创建：${res.backup.name}（${Math.round(res.backup.size / 1024)} KB）`);
+    const passInput = document.getElementById('backupPassphrase'); const passphrase = passInput ? passInput.value : '';
+    if (passphrase && passphrase.length < 8) { toast('备份口令至少需要 8 个字符；留空则使用本机自动加密'); if (btn) btn.disabled = false; return; }
+    const res = await api('/api/admin/backups', { method: 'POST', body: { label: '', passphrase: passphrase || undefined } }); if (passInput) passInput.value = '';
+    toast(`加密备份已创建：${res.backup.manifest.encryption.mode === 'passphrase' ? '口令加密，可跨电脑恢复' : '本机 DPAPI 密钥加密'}（${Math.round(res.backup.size / 1024)} KB）`);
     await refreshData();
   } catch (err) { toast(err?.message || '创建备份失败'); if (btn) btn.disabled = false; }
 }
@@ -1198,8 +1206,29 @@ async function downloadBackup(name) {
     if (!res.ok) { let msg = `下载失败（HTTP ${res.status}）`; try { msg = (await res.json())?.error?.message || msg; } catch { /* ignore */ } throw new Error(msg); }
     const blob = await res.blob(); const url = URL.createObjectURL(blob); const a = document.createElement('a');
     a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1500);
-    toast('备份下载已开始；请妥善保管这个未加密文件');
+    toast('备份下载已开始；归档已加密认证，请把口令与备份分开保管');
   } catch (err) { toast(err?.message || '下载备份失败'); }
+}
+
+async function restoreLocalBackup(name, mode, btn) {
+  if (state.restoreBusy) return;
+  let passphrase;
+  if (mode === 'passphrase') {
+    passphrase = window.prompt('这是口令加密备份。请输入导出时设置的备份口令（不会保存）：', '');
+    if (passphrase === null) return;
+    if (!passphrase) { toast('口令备份需要输入备份口令'); return; }
+  }
+  if (!window.confirm(`确定要从备份「${name}」恢复吗？\n\n网关将停止接单并关闭数据库，然后替换聊天数据库与模型配置；当前数据会先自动保存为加密的“恢复前自动”快照。恢复失败会回滚。完成后中控台自动重新加载，期间手机/网关会短暂离线。`)) return;
+  state.restoreBusy = true; if (btn) { btn.disabled = true; btn.textContent = '校验并恢复中…'; }
+  try {
+    const res = await api(`/api/admin/backups/${encodeURIComponent(name)}/restore`, { method: 'POST', body: { confirm: true, passphrase: passphrase || undefined } });
+    if (!res.ok || !res.restarting) throw new Error(res?.error?.message || '网关没有接受恢复请求');
+    toast('备份已通过认证，网关正在安全恢复并重启…');
+    setTimeout(() => { try { location.reload(); } catch { /* ignore */ } }, 6500);
+  } catch (err) {
+    state.restoreBusy = false; if (btn) { btn.disabled = false; btn.textContent = '恢复'; }
+    toast(err?.message || '发起恢复失败，当前数据未改动', { duration: 6500 });
+  }
 }
 
 async function handleViewClick(e) {
@@ -1234,6 +1263,7 @@ async function handleViewClick(e) {
     if (action === 'export-all') return downloadExport();
     if (action === 'create-backup') return createLocalBackup(actionEl);
     if (action === 'download-backup') return downloadBackup(actionEl.dataset.name || '');
+    if (action === 'restore-backup') return restoreLocalBackup(actionEl.dataset.name || '', actionEl.dataset.mode || '', actionEl);
     if (action === 'refresh-data') return refreshData().then(() => toast('数据已刷新'));
     if (action === 'open-onboarding') { onboarding.open(); return; }
     return;
