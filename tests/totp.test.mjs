@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createGateway } from '../server.mjs';
-import { base32Encode, base32Decode, hotp, totpAt, verifyTotp, otpauthUri, generateRecoveryCodes, hashRecoveryCodes, verifyRecoveryCode, TOTP_PERIOD } from '../src/totp.mjs';
+import crypto from 'node:crypto';
+import { base32Encode, base32Decode, hotp, totpAt, verifyTotp, otpauthUri, generateRecoveryCodes, hashRecoveryCodes, verifyRecoveryCode, legacyRecoveryHash, TOTP_PERIOD } from '../src/totp.mjs';
 
 const quiet = { log() {}, warn() {}, error() {} };
 const TMP = path.join(os.tmpdir(), `fufu-totp-test-${Date.now()}-${process.pid}`);
@@ -28,11 +29,19 @@ test('TOTP RFC 4226/6238 向量、Base32、时间窗与防重放；恢复码高�
   const uri = otpauthUri({ secret, username: '用户 A' });
   assert.match(uri, /^otpauth:\/\/totp\/Fufu:/); assert.ok(uri.includes(`secret=${secret}`) && uri.includes('digits=6') && uri.includes('period=30') && uri.includes('issuer=Fufu'));
   const codes = generateRecoveryCodes(10); assert.equal(new Set(codes).size, 10, '不重复');
-  assert.ok(codes.every((c) => /^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/.test(c)));
-  const hashes = hashRecoveryCodes(codes); assert.ok(hashes.every((h) => /^[a-f0-9]{64}$/.test(h) && !codes.some((c) => h.includes(c.replaceAll('-', '')))));
-  const use = verifyRecoveryCode(codes[3].toLowerCase().replaceAll('-', ' '), hashes); assert.equal(use.ok, true); assert.equal(use.remaining.length, 9);
-  assert.equal(verifyRecoveryCode(codes[3], use.remaining).ok, false, '已使用恢复码不能复用');
-  assert.equal(verifyRecoveryCode(codes[4], use.remaining).ok, true);
+  assert.ok(codes.every((c) => /^([A-HJ-NP-Z2-9]{4}-){4}[A-HJ-NP-Z2-9]{4}$/.test(c)), 'v2 恢复码为5组20字符随机码');
+  const pepper = crypto.randomBytes(32);
+  assert.throws(() => hashRecoveryCodes(codes), /至少 256 位/);
+  const hashes = hashRecoveryCodes(codes, pepper); assert.ok(hashes.every((h) => /^hmac-sha256:v1:[a-f0-9]{64}$/.test(h) && !codes.some((c) => h.includes(c.replaceAll('-', '')))));
+  const otherPepper = hashRecoveryCodes(codes, crypto.randomBytes(32)); assert.notDeepEqual(otherPepper, hashes, '不同 pepper 不应得到可比较的同一摘要');
+  const use = verifyRecoveryCode(codes[3].toLowerCase().replaceAll('-', ' '), hashes, { pepper }); assert.equal(use.ok, true); assert.equal(use.remaining.length, 9);
+  assert.equal(verifyRecoveryCode(codes[3], use.remaining, { pepper }).ok, false, '已使用恢复码不能复用');
+  assert.equal(verifyRecoveryCode(codes[4], use.remaining, { pepper: crypto.randomBytes(32) }).ok, false, '错误 pepper 不可验证');
+  assert.equal(verifyRecoveryCode(codes[4], use.remaining, { pepper }).ok, true);
+  // 旧版 12 字符恢复码仍可一次性兼容验证；新生成绝不回退旧格式。
+  const legacy = 'ABCD-EFGH-JKLM'; const legacyHashes = [legacyRecoveryHash(legacy)];
+  assert.equal(verifyRecoveryCode(legacy.toLowerCase(), legacyHashes, { pepper }).ok, true);
+  assert.equal(verifyRecoveryCode(legacy, legacyHashes, { pepper }).ok, true, '旧码验证不依赖新 pepper');
 });
 
 test('真实网关 TOTP：DPAPI 落盘、密码后挑战、错误/重放拒绝、恢复码一次性消费、轮换与关闭、管理员密码重置清除', async () => {
@@ -43,13 +52,17 @@ test('真实网关 TOTP：DPAPI 落盘、密码后挑战、错误/重放拒绝�
   try {
     const first = await login('admin123456'); assert.equal(first.status, 200); const firstData = await first.json(); const id = firstData.account.id; const auth = { Authorization: `Bearer ${firstData.token}`, 'Content-Type': 'application/json' };
     assert.equal(firstData.account.totpEnabled, false);
-    let status = await fetch(base + '/api/account/totp', { headers: auth }).then((r) => r.json()); assert.deepEqual(status, { enabled: false, recoveryCodesRemaining: 0, pending: false });
+    let status = await fetch(base + '/api/account/totp', { headers: auth }).then((r) => r.json()); assert.deepEqual(status, { enabled: false, recoveryCodesRemaining: 0, recoveryFormat: 'none', pending: false });
     assert.equal((await fetch(base + '/api/account/totp/setup', { method: 'POST', headers: auth, body: JSON.stringify({ currentPassword: 'wrong-password' }) })).status, 400);
     const setup = await fetch(base + '/api/account/totp/setup', { method: 'POST', headers: auth, body: JSON.stringify({ currentPassword: 'admin123456' }) }).then((r) => r.json());
-    assert.match(setup.secret, /^[A-Z2-7]{32}$/); assert.equal(setup.recoveryCodes.length, 10); assert.match(setup.otpauthUri, /^otpauth:\/\/totp\//);
+    assert.match(setup.secret, /^[A-Z2-7]{32}$/); assert.equal(setup.recoveryCodes.length, 10); assert.ok(setup.recoveryCodes.every((c) => /^([A-HJ-NP-Z2-9]{4}-){4}[A-HJ-NP-Z2-9]{4}$/.test(c))); assert.match(setup.otpauthUri, /^otpauth:\/\/totp\//);
     const rowPending = gw.store.getAccount(id); assert.ok(rowPending.totp_secret_enc.startsWith('dpapi:v1:')); assert.ok(!rowPending.totp_secret_enc.includes(setup.secret)); assert.equal(rowPending.totp_enabled_at, null);
     const rawDb = fs.readFileSync(path.join(dataDir, 'jinshan.db')).toString('latin1');
     assert.ok(!rawDb.includes(setup.secret) && setup.recoveryCodes.every((c) => !rawDb.includes(c)), '数据库不得存明文 TOTP 密钥或恢复码');
+    assert.ok(JSON.parse(rowPending.totp_recovery_json).every((h) => h.startsWith('hmac-sha256:v1:')), '新恢复码只存带 pepper 的 HMAC-SHA256');
+    const pepperFile = path.join(dataDir, 'recovery-pepper.dpapi'); const storedPepper = fs.readFileSync(pepperFile, 'utf8');
+    if (process.platform === 'win32') assert.ok(storedPepper.startsWith('dpapi:v1:'), '恢复码 pepper 由 DPAPI 保护，不是明文文件');
+    assert.ok(setup.recoveryCodes.every((c) => !rawDb.includes(c)), '数据库不含恢复码明文');
     assert.equal((await fetch(base + '/api/account/totp/enable', { method: 'POST', headers: auth, body: JSON.stringify({ code: '000000' }) })).status, 400);
     let now = Date.now(); const enableCode = totpAt(setup.secret, now);
     const enabled = await fetch(base + '/api/account/totp/enable', { method: 'POST', headers: auth, body: JSON.stringify({ code: enableCode }) }).then((r) => r.json());
@@ -66,7 +79,7 @@ test('真实网关 TOTP：DPAPI 落盘、密码后挑战、错误/重放拒绝�
     // 恢复码可作为第二因素，一次使用后立即失效。
     r = await login('admin123456', setup.recoveryCodes[0].toLowerCase()); assert.equal(r.status, 200); const recoveryLogin = await r.json(); assert.ok(recoveryLogin.token);
     r = await login('admin123456', setup.recoveryCodes[0]); assert.equal(r.status, 401);
-    status = await fetch(base + '/api/account/totp', { headers: auth2 }).then((r) => r.json()); assert.equal(status.enabled, true); assert.equal(status.recoveryCodesRemaining, 9);
+    status = await fetch(base + '/api/account/totp', { headers: auth2 }).then((r) => r.json()); assert.equal(status.enabled, true); assert.equal(status.recoveryCodesRemaining, 9); assert.equal(status.recoveryFormat, 'v2');
     // 轮换要求当前密码 + 当前第二因素；旧恢复码立即失效，新恢复码只返回一次。
     const manage = (code, password = 'admin123456') => fetch(base + '/api/account/totp/recovery-codes', { method: 'POST', headers: auth2, body: JSON.stringify({ currentPassword: password, code }) });
     r = await manage(setup.recoveryCodes[1], 'wrong'); assert.equal(r.status, 400);

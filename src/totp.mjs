@@ -47,20 +47,41 @@ export function otpauthUri({ secret, username, issuer = 'Fufu' }) {
   return `otpauth://totp/${label}?secret=${encodeURIComponent(secret)}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=${TOTP_DIGITS}&period=${TOTP_PERIOD}`;
 }
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+export const RECOVERY_CODE_LENGTH = 20;
 export function normalizeRecoveryCode(text) { return String(text || '').normalize('NFKC').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
 function recoveryCode() {
-  const bytes = crypto.randomBytes(12); let s = '';
+  // 20 个字母表字符（每字符 32 种取值）≈ 100 位 CSPRNG 熵；用于抵御数据库泄露后的离线猜测。
+  const bytes = crypto.randomBytes(RECOVERY_CODE_LENGTH); let s = '';
   for (const b of bytes) s += RECOVERY_ALPHABET[b & 31];
-  return `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8, 12)}`;
+  return s.match(/.{1,4}/g).join('-');
 }
-export function recoveryHash(code) { return crypto.createHash('sha256').update(`fufu-recovery-v1:${normalizeRecoveryCode(code)}`).digest('hex'); }
+const RECOVERY_V2_PREFIX = 'hmac-sha256:v1:';
+/** 旧版 v0.5.x 的 12 字符/60 位恢复码快速哈希，只用于兼容验证一次性消费；新生成一律使用 v2。 */
+export function legacyRecoveryHash(code) { return crypto.createHash('sha256').update(`fufu-recovery-v1:${normalizeRecoveryCode(code)}`).digest('hex'); }
+export function recoveryHash(code, pepper) {
+  if (!Buffer.isBuffer(pepper) || pepper.length < 32) throw new Error('恢复码 HMAC 密钥必须是至少 256 位的 Buffer');
+  return RECOVERY_V2_PREFIX + crypto.createHmac('sha256', pepper).update(`fufu-recovery-v2:${normalizeRecoveryCode(code)}`).digest('hex');
+}
 export function generateRecoveryCodes(count = 10) { return Array.from({ length: count }, recoveryCode); }
-export function hashRecoveryCodes(codes) { return codes.map(recoveryHash); }
-export function verifyRecoveryCode(input, hashes) {
+export function hashRecoveryCodes(codes, pepper) { return codes.map((code) => recoveryHash(code, pepper)); }
+export function recoveryHashFormat(hashes) {
+  if (!Array.isArray(hashes) || !hashes.length) return 'none';
+  const v2 = hashes.filter((h) => typeof h === 'string' && h.startsWith(RECOVERY_V2_PREFIX)).length;
+  return v2 === hashes.length ? 'v2' : v2 === 0 ? 'legacy' : 'mixed';
+}
+export function verifyRecoveryCode(input, hashes, { pepper = null } = {}) {
   const norm = normalizeRecoveryCode(input);
-  if (norm.length !== 12) return { ok: false, remaining: null };
-  const digest = recoveryHash(input);
-  const index = Array.isArray(hashes) ? hashes.findIndex((h) => typeof h === 'string' && h.length === digest.length && crypto.timingSafeEqual(Buffer.from(h), Buffer.from(digest))) : -1;
+  if (norm.length !== 12 && norm.length !== RECOVERY_CODE_LENGTH) return { ok: false, remaining: null };
+  if (!Array.isArray(hashes) || !hashes.length) return { ok: false, remaining: null };
+  const candidateV2 = norm.length === RECOVERY_CODE_LENGTH && Buffer.isBuffer(pepper) && pepper.length >= 32 ? recoveryHash(input, pepper) : null;
+  const candidateLegacy = norm.length === 12 ? legacyRecoveryHash(input) : null;
+  let index = -1;
+  for (let i = 0; i < hashes.length; i++) {
+    const stored = hashes[i];
+    if (typeof stored !== 'string') continue;
+    if (candidateV2 && stored.length === candidateV2.length && crypto.timingSafeEqual(Buffer.from(stored), Buffer.from(candidateV2))) { index = i; break; }
+    if (candidateLegacy && stored === candidateLegacy) { index = i; break; }
+  }
   if (index < 0) return { ok: false, remaining: null };
   return { ok: true, remaining: hashes.filter((_, i) => i !== index) };
 }

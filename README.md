@@ -1,4 +1,4 @@
-# 芙芙 · Fufu v0.6.1
+# 芙芙 · Fufu v0.7.0
 
 > 一套可自托管的本地 AI 网页聊天网关：电脑端负责模型、账户、密钥与记录；手机端用浏览器登录即可聊天。
 
@@ -50,13 +50,22 @@
 - **减少启动往返**：`/api/me` 一次返回账号、模型、TOTP 状态与内置助手列表，手机启动不再串行等待 `/api/assistants`；API 响应仍 `no-store`。
 - **验证**：新增 `tests/performance.test.mjs` 1 项（合并响应、gzip 内容逐字节一致、压缩率、Vary、图片不误压缩）；真实 Chrome `tests/performance-browser.mjs` 在模拟 **6000ms 网络延迟**下，已缓存 PWA 外壳 **59ms** 内显示为可交互登录页。该测试证明缓存外壳显示速度，不代表公网 API、真实手机或 Tailscale Funnel 链路的完整端到端延迟；首次安装仍需下载资源。
 
+## v0.7.0 · 安全边界加固（公网实际状态 MFA、持久化限速、恢复码 v2、审计指南）
+
+- **Funnel 实际状态强制管理员 TOTP**：不仅开启 API，网关在每次手机/网页 API 鉴权与密码登录时读取实际 Tailscale Funnel 状态（约1秒缓存）。公网激活时未启用 TOTP 的管理员现有 Bearer 与新密码登录都被 403 `public_funnel_totp_required` 拒绝，即使用外部 CLI 绕过应用开启。本机独立管理密钥控制台不受影响，可关闭 Funnel 或重置账户密码后重绑 TOTP。所有可用管理员必须启用 TOTP 才能通过应用内一键开启；普通用户仍可选，不宣称公网对所有账户强制 MFA。
+- **登录限速持久化 + 可信反代来源**：SQLite `rate_limits` 带域不可逆哈希键跨重启累计；登录仅失败计数（含 TOTP 缺失/错误），成功清账号失败桶且不耗额度。账号12次/5分钟；来源60次/5分钟。直连仅信 socket 对端；仅当 socket=回环（本机 Tailscale daemon）解析 XFF，从右向左取第一个非回环合法 IP，左侧伪造值不被采信，LAN 头被忽略。注册与 TOTP 敏感操作仍独立限速并持久化。
+- **恢复码 v2**：新恢复码为 CSPRNG 约100位熵的 20 字符（5组4位），服务端只存带域 HMAC-SHA256；随机256位 pepper 由 DPAPI(CurrentUser) 保存在 `data/recovery-pepper.dpapi`，不进 DB/备份/日志。旧的12字符/60位快速哈希仅用于兼容验证与一次性消费；新生成/轮换一律 v2，状态可识别 legacy，建议旧用户尽快轮换。
+- **跨电脑恢复兼容性**：`inspectRestoredCompatibility` 只读检查恢复后的 TOTP DPAPI 密文；在新 Windows 用户/电脑不能解密时不静默关闭 MFA，而在离线 CLI、桌面托管恢复报告与控制台显示需由新电脑本机管理员重置密码（撤旧会话并清 TOTP）后重绑的账户。模型 API Key 仍需重填。机器模式备份密钥/pepper 不跨机；跨机必须使用口令导出备份。
+- **外部审阅材料**：新增 [SECURITY_REVIEW_GUIDE.md](SECURITY_REVIEW_GUIDE.md)（高价值不变量、威胁边界、复现命令、未决风险）与 [docs/AUTO_UPDATE_THREAT_MODEL.md](docs/AUTO_UPDATE_THREAT_MODEL.md)（签名/可信自动更新设计前威胁模型，仅设计未实现）。
+- **验证**：新增 `tests/boundary-v07.test.mjs` 3项：实际 Funnel 状态拒绝/放行旧会话与新登录、应用内 MFA 门槛、本机管理密钥可用；限速跨网关重启保持且成功登录不耗额度；跨机 DPAPI 不可解时只报告不清 MFA。后端/集成合计 **61项**，浏览器/性能 **55项** 全部通过。仍未做真实第二台电脑/第二 Windows 用户手工演练、Authenticode/自动更新实现、SQLite 字段加密或第三方审计。
+
 ## 下载安装（通用发行版）
 
-官方二进制安装包发布在 [GitHub Releases · v0.6.1](https://github.com/JJJJJJJJaz/fufu-local-ai/releases/tag/v0.6.1)。它们是**去个人化的通用版**：不包含维护者的真实数据、模型密钥、DPAPI 密文、电脑用户名或个人 Funnel 地址。
+官方二进制安装包发布在 [GitHub Releases · v0.7.0](https://github.com/JJJJJJJJaz/fufu-local-ai/releases/tag/v0.7.0)。它们是**去个人化的通用版**：不包含维护者的真实数据、模型密钥、DPAPI 密文、电脑用户名或个人 Funnel 地址。
 
 | 安装包 | 适用平台 | 版本 | 首次启动需要做什么 |
 |---|---|---|---|
-| `Fufu-Setup-0.6.1.exe` | Windows 10/11 x64 | 桌面端 0.6.1（内置配套通用手机端 0.2.0） | 安装并启动芙芙，按控制台首次配置向导修改默认管理员密码、检测并连接自己的模型、生成手机入口二维码；内置 Node.js 运行时，不需要另装 Node |
+| `Fufu-Setup-0.7.0.exe` | Windows 10/11 x64 | 桌面端 0.7.0（内置配套通用手机端 0.2.0） | 安装并启动芙芙，按控制台首次配置向导修改默认管理员密码、检测并连接自己的模型、生成手机入口二维码；内置 Node.js 运行时，不需要另装 Node |
 | `Fufu-Mobile-0.2.0.apk` | Android 8.0+（minSdk 26） | 手机端 0.2.0（versionCode 3） | 打开后填写**你自己电脑**的芙芙地址（如 HTTPS Funnel 地址）；通用版不预置任何人的服务器 |
 
 - Windows 安装包目前未做 Authenticode 代码签名，SmartScreen 可能提示“未知发布者”；请只从本仓库 Releases 下载并核对 `SHA256SUMS.txt`。
@@ -131,7 +140,7 @@
 ## 目录结构
 
 ```text
-v0.6.1/
+v0.7.0/
 ├─ 启动芙芙.cmd              Windows 双击入口（调用 start.ps1）
 ├─ start.ps1                 启动器：启动隐藏服务、DPAPI 解密管理密钥并打开控制台窗口
 ├─ server.mjs                单机网关入口（API、静态文件、SSE 通道）
@@ -201,7 +210,7 @@ v0.6.1/
    tailscale funnel status
    ```
 
-   首次在某个 tailnet 使用 Funnel 时，Tailscale 可能给出授权链接，按提示在浏览器同意即可。默认管理员仍使用公开初始密码时，服务端会以 `default_admin_password_required` 拒绝开启 Funnel；前端同时禁用按钮。开启请求必须带明确 `acknowledgePublicRisk: true`，仅表示用户已知晓公网风险。v0.5.0 起支持账户级 TOTP 两步验证（见下文）。如计划使用公网 Funnel，强烈建议先在手机「状态 → 设置 → 账户安全」启用 TOTP 并离线保存一次性恢复码；Funnel 不会自动替用户开启 TOTP，无多因素保护时只建议临时/可信自用并保持强管理员密码。
+   首次在某个 tailnet 使用 Funnel 时，Tailscale 可能给出授权链接，按提示在浏览器同意即可。默认管理员仍使用公开初始密码时，服务端会以 `default_admin_password_required` 拒绝开启 Funnel；前端同时禁用按钮。开启请求必须带明确 `acknowledgePublicRisk: true`，仅表示用户已知晓公网风险。v0.7.0 起：普通账户可选启用 TOTP；公网 Funnel 实际激活时所有可用管理员必须已启用 TOTP，未绑定的管理员旧会话与密码登录都会被拒绝，应用内开启也要求先完成绑定。请先在私有网络用手机「设置 → 账户安全」绑定并保存恢复码，再通过控制台开启 Funnel。
 2. 电脑「账户与设备」生成一个本机邀请码并复制给对方。
 3. 手机浏览器打开你的芙芙地址（或在设置中固定手机访问地址）。用已有账户登录；新用户切到「用邀请码注册」，填写用户名、密码、设备名与邀请码，即自动登录并绑定当前设备。
 4. 登录后会自动同步该账户全部历史；同一账户可在更多设备登录。管理员手机端打开左侧抽屉里的「邀请码」可继续生成/复制/撤销邀请码。
@@ -221,7 +230,7 @@ Android Chrome 菜单「添加到主屏幕 / 安装应用」；iPhone Safari 分
 - 自动启动网关子进程（独立现代 Node.js，支持 `node:sqlite`）；退出启动器时同步结束由它拉起的网关。若检测到脚本实例已在 8787 端口运行，会直接复用而不会重复启动或强行结束它。
 - 可选「开机自动启动」「阻止系统睡眠」；可重启由桌面壳管理的本地网关。
 - **本地模型自动启动**：启动时先按 `<dataDir>/model-services.json` 健康检查；模型已在线直接复用，未运行则自动拉起对应服务，显示水蓝启动进度窗，等健康端点确认模型已加载后才启动网关并打开控制台。模型进程日志在 `data/logs/model-<id>.out.log`；若失败显示原因/日志位置并仍可打开控制台排查。托盘显示模型状态，失败时可右键“重试自动启动本地模型”。退出桌面应用时只停止由本次启动器拉起的模型进程树；外部手动启动/复用的模型不会被关闭。
-- 单个安装包 `Fufu-Setup-0.6.1.exe`：WinForms 安装向导（可选择目录、进度条、完成后启动），释放运行时与网关源码到安装目录，创建桌面与开始菜单快捷方式，并注册当前用户的卸载项；`FufuUninstall.exe` 卸载程序并保留用户数据。
+- 单个安装包 `Fufu-Setup-0.7.0.exe`：WinForms 安装向导（可选择目录、进度条、完成后启动），释放运行时与网关源码到安装目录，创建桌面与开始菜单快捷方式，并注册当前用户的卸载项；`FufuUninstall.exe` 卸载程序并保留用户数据。
 - 数据目录选择顺序：`FUFU_DATA_DIR` / `JINSHAN_DATA_DIR` 环境变量 → `%APPDATA%\FufuLauncher\launcher.json` 的 `dataDir` → 可执行文件同级 `data/`（便携部署）→ 默认 `%APPDATA%\FufuLauncher\data`。
 - 安装包与程序当前未进行商业代码签名，Windows SmartScreen 可能显示“未知发布者”；请只使用版权人 `JJJJJJJJaz` 发布的文件。第三方 Electron/Chromium/Node 运行时保留各自许可文件。
 - **图形化首次配置向导（v0.1.1）**：全新实例确认版权声明并解锁控制台后自动打开五步水蓝向导。① 修改公开默认管理员密码（至少 10 字符、需二次确认，不能沿用 `admin123456`；旧会话撤销）；② 检查固定回环端口上的 Ollama / LM Studio / llama.cpp / PolyStrata 等 OpenAI 兼容服务并列出真实模型 ID，也可选择第三方 API；保存后自动调用 `/models` 测试，成功后替换占位模型，API Key 输入后从向导清除、由 DPAPI 加密且不回显；③ 引导安装/登录 Tailscale Funnel，可一键开启并展示 HTTPS 地址与二维码；④ 汇总安全/模型/手机访问状态，警告不会因跳过而消失。已有配置的升级实例自动视为已完成，不会强制覆盖；之后可从总览横幅/“重新打开配置向导”再次打开。模型自动启动的图形化编辑器仍属后续。
@@ -239,7 +248,7 @@ node scripts/build-windows.mjs --out=dist/win32-x64
 
 打包脚本也支持复用本机 `%LOCALAPPDATA%\electron\Cache` 中已下载的 Electron zip：`--electron-zip=<路径>`。安装器静默参数（供自动化/测试）：`/S`、`/DIR=<ASCII 安装目录>`、`/NOLAUNCH`、`/NOSHORTCUTS`。若自动安装遇到路径编码问题，可先把安装包复制到纯英文路径再运行；安装后的程序可位于中文目录。
 
-> v0.1.0 是首个桌面发行；v0.1.1 加入图形化首次配置向导；v0.1.2 加入备份恢复与受控 LAN；v0.2.0 改用 AGPL-3.0-or-later + 商业双许可；v0.3.x 优化助手/会话与回复排版；v0.4.0 加固 Funnel 门槛、双维度登录限速、安全回归与加密认证备份；v0.5.0 新增账户级 TOTP 两步验证、离线二维码绑定与一次性恢复码；v0.6.0 新增桌面启动器托管的图形化加密备份恢复；v0.6.1 优化手机 PWA 缓存优先启动、静态文本 gzip 与启动请求合并。Windows 安装包仍未做代码签名、桌面可信自动更新；SQLite 字段级加密仍在后续安全路线中。
+> v0.1.0 是首个桌面发行；v0.1.1 加入图形化首次配置向导；v0.1.2 加入备份恢复与受控 LAN；v0.2.0 改用 AGPL-3.0-or-later + 商业双许可；v0.3.x 优化助手/会话与回复排版；v0.4.0 加固 Funnel 门槛、双维度登录限速、安全回归与加密认证备份；v0.5.0 新增账户级 TOTP 两步验证、离线二维码绑定与一次性恢复码；v0.6.0 新增桌面启动器托管的图形化加密备份恢复；v0.6.1 优化手机 PWA 缓存优先启动、静态文本 gzip 与启动请求合并；v0.7.0 强制公网实际状态管理员 TOTP、持久化可信来源限速、恢复码 v2 与外部审阅指南。Windows 安装包仍未做代码签名、桌面可信自动更新；SQLite 字段级加密仍在后续安全路线中。
 
 ### 本地模型自动启动配置
 
@@ -365,9 +374,9 @@ node android\scripts\build-android.mjs --sdk=D:\APP\AndroidSdk --out=android\dis
 所有自动化测试仅使用本地模拟上游与临时数据目录，不会读取/修改 `data/` 或真实模型凭据；浏览器测试需要本机 Chrome 或 Edge。
 
 ```powershell
-Set-Location <解压后的 v0.6.1 目录>
+Set-Location <解压后的 v0.7.0 目录>
 
-# 后端、启动监督、手机 OTA、首次向导、备份、LAN、前端升级、安全加固、TOTP、图形化恢复与性能 58 项：账户/邀请码/同步/权限/永久删除 12 + 基础 12 + 自动压缩 7 + DPAPI 3 + 模型自动启动监督 3 + 手机更新发布/下载接口 2 + 首次向导状态/API 2 + 备份恢复/保留策略 4 + LAN 1 + 前端升级 API 1 + 安全回归 4 + 备份加密/认证 2 + TOTP RFC/真实网关 2 + GUI 托管恢复 2 + 启动性能 1
+# 后端、启动监督、手机 OTA、首次向导、备份、LAN、前端升级、安全加固、TOTP、图形化恢复、性能与 v0.7 边界 61 项：账户/邀请码/同步/权限/永久删除 12 + 基础 12 + 自动压缩 7 + DPAPI 3 + 模型自动启动监督 3 + 手机更新发布/下载接口 2 + 首次向导状态/API 2 + 备份恢复/保留策略 4 + LAN 1 + 前端升级 API 1 + 安全回归 4 + 备份加密/认证 2 + TOTP RFC/真实网关 2 + GUI 托管恢复 2 + 启动性能 1 + v0.7 公网实际状态/持久化限速/跨机兼容 3
 node tests\accounts.test.mjs
 node tests\relay.test.mjs
 node tests\memory.test.mjs
@@ -383,6 +392,7 @@ node tests\security.test.mjs
 node tests\totp.test.mjs
 node tests\gui-restore.test.mjs
 node tests\performance.test.mjs
+node tests\boundary-v07.test.mjs
 
 # 真实无头 Chrome 端到端 41 项（模拟上游，含首次引导跳过/既有模型保护/弱密码警告）
 node tests\browser-check.mjs
@@ -419,7 +429,7 @@ node tests\demo-server.mjs
 - 已包含本地一致性备份/下载/离线恢复（v0.1.2 起）及默认加密认证备份（v0.4.0 起）；仍不支持从 JSON 导出文件重新导入，JSON 导出为单向只读副本。v0.6.0 起桌面启动器托管的网关提供图形化在线恢复；外部脚本实例仍须退出后用命令行恢复。恢复使用本地备份目录中的归档，下载到其他电脑的口令备份需先放入新数据目录的 backups/ 才会出现在列表（尚无浏览器文件上传恢复界面）。
 - 不做并发排队/配额、账户自助删除界面、云端中转、复杂计费、多租户隔离。
 - 手机优先使用网页/PWA；Android WebView APK v0.1.1 已构建并内置用户确认式应用更新（依赖电脑网关，非本地推理 App），尚无 iOS IPA、离线模型、推送通知/后台常驻服务；待真机验证后再扩大分发。
-- Windows 桌面版 v0.6.1 已实现基础托盘/自启/阻止睡眠/本地模型自动启动/安装包与卸载器，以及控制台图形化首次配置向导（管理员安全、常见本机服务发现与模型配置测试、手机入口引导/二维码）；v0.4.0 已实现备份 AES-256-GCM 加密认证。后续可扩展：代码签名、桌面可信自动更新、SQLite 字段级加密、图形化模型自动启动编辑器、备份文件上传导入、内置模型下载器、更多模型适配等。
+- Windows 桌面版 v0.7.0 已实现基础托盘/自启/阻止睡眠/本地模型自动启动/安装包与卸载器，以及控制台图形化首次配置向导（管理员安全、常见本机服务发现与模型配置测试、手机入口引导/二维码）；v0.4.0 已实现备份 AES-256-GCM 加密认证。后续可扩展：代码签名、桌面可信自动更新、SQLite 字段级加密、图形化模型自动启动编辑器、备份文件上传导入、内置模型下载器、更多模型适配等。
 
 ## 许可证
 

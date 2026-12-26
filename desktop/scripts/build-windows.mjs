@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP = path.resolve(HERE, '..');
 const REPO = path.resolve(DESKTOP, '..');
-const VERSION = '0.6.1';
+const VERSION = '0.7.0';
 const args = Object.fromEntries(process.argv.slice(2).map((a) => { const i = a.indexOf('='); return i < 0 ? [a.replace(/^--/, ''), '1'] : [a.slice(2, i), a.slice(i + 1)]; }));
 const OUT = path.resolve(args.out || path.join(DESKTOP, 'dist', 'win32-x64'));
 const STAGE = path.join(OUT, `Fufu-${VERSION}-win32-x64`);
@@ -82,7 +82,7 @@ async function main() {
   fs.copyFileSync(path.join(REPO, 'server.mjs'), path.join(appDir, 'server.mjs'));
   copy(path.join(REPO, 'src'), path.join(appDir, 'src'));
   copy(path.join(REPO, 'public'), path.join(appDir, 'public'));
-  const docFiles = ['LICENSE', 'README.md', 'PROJECT.md', 'COMMERCIAL-LICENSE.md', 'CLA.md', 'CONTRIBUTING.md', 'SECURITY.md', 'docs/THREAT_MODEL.md', 'docs/SUPPORT_MATRIX.md'];
+  const docFiles = ['LICENSE', 'README.md', 'PROJECT.md', 'COMMERCIAL-LICENSE.md', 'CLA.md', 'CONTRIBUTING.md', 'SECURITY.md', 'SECURITY_REVIEW_GUIDE.md', 'docs/THREAT_MODEL.md', 'docs/SUPPORT_MATRIX.md', 'docs/AUTO_UPDATE_THREAT_MODEL.md'];
   for (const dest of [appDir, STAGE]) for (const f of docFiles) {
     const src = path.join(REPO, f);
     if (!fs.existsSync(src)) continue;

@@ -43,6 +43,7 @@ jobs:
           node tests/totp.test.mjs
           node tests/gui-restore.test.mjs
           node tests/performance.test.mjs
+          node tests/boundary-v07.test.mjs
 
   windows-dpapi-and-model-supervisor:
     name: Windows DPAPI / local model supervisor

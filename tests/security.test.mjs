@@ -80,7 +80,7 @@ test('远程访问门槛：默认管理员未改公开初始密码时，即使�
   } finally { await gw.close(); }
 });
 
-test('登录限速双维度：账号桶忽略用户名大小写/空白变体，来源桶限制单 IP 遍历大量用户名且不采信伪造 XFF', async () => {
+test('登录限速双维度：账号桶忽略用户名变体，来源桶限制单 IP 遍历；仅回环可信反代解析 XFF 最右真实客户端而非左侧伪造值', async () => {
   const gw = createGateway({ dataDir: path.join(TMP, 'rate-limit'), env: { JINSHAN_DISABLE_TAILSCALE: '1' }, logger: quiet });
   const addr = await gw.listen(0, '127.0.0.1'); const base = `http://127.0.0.1:${addr.port}`;
   const attempt = (username, extraHeaders = {}) => fetch(base + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json', ...extraHeaders }, body: JSON.stringify({ username, password: 'wrong-password-for-test', deviceName: 'security-test' }) });
@@ -89,14 +89,23 @@ test('登录限速双维度：账号桶忽略用户名大小写/空白变体，�
     for (const name of variants) assert.equal((await attempt(name)).status, 401, `前12次账号失败仍应是401：${name}`);
     const blocked = await attempt('admin');
     assert.equal(blocked.status, 429); assert.equal((await blocked.json()).error.type, 'auth_rate_limited');
-    // 换伪造 XFF 不会获得新桶；同一来源换用户名只受来源桶约束。
+    // 账号桶是全局的：换一个来源 IP 也不能继续猜已被锁的账号。
     assert.equal((await attempt('admin', { 'X-Forwarded-For': '203.0.113.88' })).status, 429);
-    let firstSourceBlockedAt = null; let sent = 14; // 前12次失败 + 第13次账号桶拒绝 + 伪造XFF的一次，均先消耗来源桶
-    for (let i = 0; i < 53; i++) {
-      const res = await attempt(`unknown_user_${i}`, { 'X-Forwarded-For': `198.51.100.${(i % 200) + 1}` }); sent++;
-      if (res.status === 429) { firstSourceBlockedAt = sent; assert.equal((await res.json()).error.type, 'auth_rate_limited'); break; }
+    const rawKeys = gw.store.db.prepare('SELECT key FROM rate_limits').all().map((r) => r.key);
+    assert.ok(rawKeys.length >= 2 && rawKeys.every((k) => /^[a-f0-9]{64}$/.test(k)), '持久化限速只存带域哈希键，不存原始用户名/IP');
+    // 直连回环的 127.0.0.1 来源桶：此前 12 次失败已计数，同一真实客户端继续遍历用户名，到第60次失败后开始拒绝。
+    let firstSourceBlockedAt = null;
+    for (let i = 0; i < 55; i++) {
+      const res = await attempt(`unknown_user_${i}`);
+      if (res.status === 429) { firstSourceBlockedAt = 12 + i + 1; assert.equal((await res.json()).error.type, 'auth_rate_limited'); break; }
       assert.equal(res.status, 401);
     }
     assert.equal(firstSourceBlockedAt, 61, '来源 IP 桶在第61次尝试开始拒绝，账号桶与来源桶相互独立');
+    // 通过本机 Tailscale 反代（socket=回环）：XFF 最右侧是代理追加的真实客户端。不同真实客户端互不拖累；
+    // 攻击者在左侧伪造 1.1.1.1 仍按最右 203.0.113.50 计数，账号桶仍独立。
+    for (let i = 0; i < 60; i++) assert.equal((await attempt(`proxy_user_${i}`, { 'X-Forwarded-For': '1.1.1.1, 203.0.113.50' })).status, 401, `真实客户端失败 ${i + 1}`);
+    assert.equal((await attempt('proxy_user_over', { 'X-Forwarded-For': '203.0.113.50' })).status, 429, '同一最右真实客户端超限');
+    assert.equal((await attempt('proxy_user_over', { 'X-Forwarded-For': '8.8.8.8, 203.0.113.50' })).status, 429, '左侧伪造不能换桶');
+    assert.equal((await attempt('another_real_client', { 'X-Forwarded-For': '203.0.113.51' })).status, 401, '另一个真实客户端不共享同一代理桶');
   } finally { await gw.close(); }
 });

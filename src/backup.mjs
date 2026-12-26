@@ -271,6 +271,30 @@ export function resolveBackupFile(dataDir, name) {
 }
 
 /**
+ * 恢复后兼容性检查（只读、不修改账户）：TOTP 密钥用原电脑原 Windows 用户的 DPAPI 保护。
+ * 跨电脑/跨 Windows 用户恢复后若无法解密，不得静默关闭 MFA；报告账户名，由新电脑本机管理员重置密码（清除 TOTP）后重绑。
+ */
+export function inspectRestoredCompatibility(dataDir) {
+  const result = { totpAccountsNeedingReset: [] };
+  const dbFile = path.join(path.resolve(dataDir), 'jinshan.db');
+  if (!fs.existsSync(dbFile)) return result;
+  let db = null;
+  try {
+    db = new DatabaseSync(dbFile, { readOnly: true });
+    const cols = new Set(db.prepare('PRAGMA table_info(accounts)').all().map((c) => c.name));
+    if (!cols.has('totp_enabled_at') || !cols.has('totp_secret_enc')) return result;
+    const rows = db.prepare("SELECT username, totp_secret_enc FROM accounts WHERE totp_enabled_at IS NOT NULL AND disabled_at IS NULL ORDER BY created_at").all();
+    for (const row of rows) {
+      let usable = false;
+      try { usable = unprotectSecret(row.totp_secret_enc) !== ''; } catch { usable = false; }
+      if (!usable) result.totpAccountsNeedingReset.push(row.username);
+    }
+  } catch { /* 兼容性检查不阻断已完成的恢复；不返回密钥内容 */ }
+  finally { try { if (db) db.close(); } catch { /* ignore */ } }
+  return result;
+}
+
+/**
  * 离线恢复。必须先停止芙芙网关；会先校验归档，再把当前数据自动保存为 pre-restore 快照，最后替换数据库/配置。
  * 不恢复 admin-token.txt（保持当前管理密钥）；恢复后首次启动会按当前 VERSION 正常运行。
  */
@@ -317,7 +341,7 @@ export function restoreBackup(dataDir, archivePath, { confirm = false, passphras
       for (const a of applied.reverse()) { try { fs.rmSync(a.target, { force: true }); if (a.hadPrevious && fs.existsSync(a.previous)) fs.renameSync(a.previous, a.target); } catch { /* 安全快照仍保留 */ } }
       throw err;
     }
-    return { ok: true, restored, sourceCreatedAt: manifest.createdAt, sourceVersion: manifest.appVersion, safetyBackup: safety?.name || null, encrypted, encryptionMode };
+    return { ok: true, restored, sourceCreatedAt: manifest.createdAt, sourceVersion: manifest.appVersion, safetyBackup: safety?.name || null, encrypted, encryptionMode, compatibility: inspectRestoredCompatibility(dir) };
   } finally { try { fs.rmSync(stage, { recursive: true, force: true }); } catch { /* ignore */ } }
 }
 
@@ -331,7 +355,7 @@ export async function performManagedRestore(gateway, dataDir, archivePath, { pas
   try {
     await gateway.close();
     const restored = restoreBackup(dir, archivePath, { confirm: true, passphrase });
-    result = { ok: true, at: new Date().toISOString(), backup: report.backup || path.basename(archivePath), sourceCreatedAt: restored.sourceCreatedAt, sourceVersion: restored.sourceVersion, restored: restored.restored, safetyBackup: restored.safetyBackup || null, encryptionMode: restored.encryptionMode || report.encryptionMode || 'unknown' };
+    result = { ok: true, at: new Date().toISOString(), backup: report.backup || path.basename(archivePath), sourceCreatedAt: restored.sourceCreatedAt, sourceVersion: restored.sourceVersion, restored: restored.restored, safetyBackup: restored.safetyBackup || null, encryptionMode: restored.encryptionMode || report.encryptionMode || 'unknown', compatibility: restored.compatibility || { totpAccountsNeedingReset: [] } };
   } catch (err) {
     result = { ok: false, at: new Date().toISOString(), backup: report.backup || path.basename(archivePath), error: String(err?.message || err).slice(0, 500), message: '恢复失败，已保留或回滚到原数据；请查看恢复报告与日志' };
   }

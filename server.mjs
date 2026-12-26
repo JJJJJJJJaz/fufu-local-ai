@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import zlib from 'node:zlib';
+import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, execFile } from 'node:child_process';
 import { ConfigStore, APP_ID, APP_NAME, VERSION, randomId } from './src/config.mjs';
@@ -18,7 +19,7 @@ import { protectSecret, unprotectSecret, isProtectedSecret } from './src/dpapi.m
 import { readMobileUpdate, syncBundledMobileUpdate, mobileUpdatePaths } from './src/mobile-update.mjs';
 import { createBackup, listBackups, resolveBackupFile, performManagedRestore, inspectBackup, backupBeforeUpgradeIfNeeded, writeVersionMarker } from './src/backup.mjs';
 import { getAssistant, publicAssistants } from './src/assistants.mjs';
-import { generateTotpSecret, otpauthUri, verifyTotp, generateRecoveryCodes, hashRecoveryCodes, verifyRecoveryCode } from './src/totp.mjs';
+import { generateTotpSecret, otpauthUri, verifyTotp, generateRecoveryCodes, hashRecoveryCodes, verifyRecoveryCode, recoveryHashFormat } from './src/totp.mjs';
 import {
   normalizeUsername, validatePassword, hashPassword, verifyPassword, DEFAULT_ADMIN_INITIAL_PASSWORD,
   generateInviteCode, normalizeInviteCode, formatInviteCode, publicAccount
@@ -168,8 +169,8 @@ async function readJson(req, limit = 262144) {
 
 let tailscaleCache = { at: 0, value: null };
 function invalidateTailscaleCache() { tailscaleCache = { at: 0, value: null }; }
-export function probeTailscale() {
-  if (tailscaleCache.value && Date.now() - tailscaleCache.at < 10_000) return tailscaleCache.value;
+export function probeTailscale({ fresh = false } = {}) {
+  if (tailscaleCache.value && Date.now() - tailscaleCache.at < (fresh ? 1_000 : 10_000)) return tailscaleCache.value;
   const candidates = ['tailscale'];
   if (process.platform === 'win32') {
     candidates.push(path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Tailscale', 'tailscale.exe'));
@@ -245,14 +246,32 @@ export function createGateway(options = {}) {
   const startedAt = Date.now();
   const machineMaterial = String(options.machineId || env.JINSHAN_MACHINE_ID || readMachineGuid());
   const machineId = crypto.createHash('sha256').update(`jinshan-machine-v1|${machineMaterial}`).digest('hex').slice(0, 32);
-  const authAttempts = new Map();
-  const authSourceAttempts = new Map();
-  const totpAttempts = new Map();
-  const registerAttempts = new Map();
   const logError = (...args) => { if (typeof logger.error === 'function') logger.error(...args); };
-  const getTailscale = options.disableTailscale || env.JINSHAN_DISABLE_TAILSCALE === '1'
-    ? () => ({ available: false, online: false, dnsName: '', url: '', backendState: 'Disabled', funnelActive: false, funnelTarget: '' })
-    : probeTailscale;
+  const injectableTailscaleProbe = typeof options.tailscaleProbe === 'function' ? options.tailscaleProbe : null;
+  const tailscaleDisabled = !!(options.disableTailscale || env.JINSHAN_DISABLE_TAILSCALE === '1');
+  const getTailscale = (opts = {}) => tailscaleDisabled
+    ? { available: false, online: false, dnsName: '', url: '', backendState: 'Disabled', funnelActive: false, funnelTarget: '' }
+    : injectableTailscaleProbe ? injectableTailscaleProbe(opts) : probeTailscale(opts);
+  function publicFunnelActive() { try { return !!getTailscale({ fresh: true }).funnelActive; } catch { return true; } }
+  let recoveryPepperCache = null;
+  /** 恢复码 v2 的独立 HMAC-SHA256 pepper：随机 256 位，DPAPI(CurrentUser) 保护存于原数据目录，不进入数据库或备份。 */
+  function recoveryPepper({ create = false } = {}) {
+    if (recoveryPepperCache) return recoveryPepperCache;
+    const file = path.join(dataDir, 'recovery-pepper.dpapi');
+    if (fs.existsSync(file)) {
+      try {
+        if (process.platform !== 'win32') throw new Error('恢复码 pepper 仅支持 Windows DPAPI');
+        const key = Buffer.from(unprotectSecret(fs.readFileSync(file, 'utf8').trim()), 'base64');
+        if (key.length !== 32) throw new Error('恢复码 pepper 长度无效');
+        recoveryPepperCache = key; return key;
+      } catch (err) { throw new Error(`无法读取恢复码保护密钥：${err?.message || err}`); }
+    }
+    if (!create) return null;
+    const key = crypto.randomBytes(32);
+    const stored = protectSecret(key.toString('base64'));
+    const tmp = file + '.tmp'; fs.writeFileSync(tmp, stored + '\n', { encoding: 'utf8', mode: 0o600 }); fs.renameSync(tmp, file);
+    recoveryPepperCache = key; return key;
+  }
 
   function runTailscaleCommand(args, timeoutMs = 25000) {
     const candidates = ['tailscale'];
@@ -299,6 +318,11 @@ export function createGateway(options = {}) {
       id: row.account_id, username: row.account_username, role: row.account_role,
       created_at: row.account_created_at, last_login_at: row.account_last_login_at, disabled_at: row.account_disabled_at
     };
+    // 公网 Funnel 实际激活时（包括管理员从外部 CLI 开启）：管理员账户的网页/手机登录必须已启用 TOTP。
+    // 本机桌面控制台走独立管理密钥，不受此限制，可用来关闭 Funnel 或重置密码恢复账户。
+    if (publicFunnelActive() && account.role === 'admin' && !store.getAccount(account.id)?.totp_enabled_at) {
+      throw new HttpError(403, 'public_funnel_totp_required', 'Tailscale Funnel 正处于公网开放状态，管理员账户必须先启用 TOTP。请先在电脑本机关闭 Funnel，再在手机登录并绑定验证器后重新开启。');
+    }
     return {
       account: publicAccount(account),
       device: { id: row.id, name: row.device_name, createdAt: row.device_created_at },
@@ -306,13 +330,32 @@ export function createGateway(options = {}) {
     };
   }
 
-  function hitLimit(map, key, limit, windowMs) {
-    const now = Date.now();
-    let entry = map.get(key);
-    if (!entry || now > entry.resetAt) { entry = { count: 0, resetAt: now + windowMs }; map.set(key, entry); }
-    entry.count += 1;
-    if (map.size > 2000) for (const [k, v] of map) if (now > v.resetAt) map.delete(k);
-    if (entry.count > limit) throw new HttpError(429, 'auth_rate_limited', '尝试次数过多，请稍后再试。');
+  function isLoopbackIp(value) { return value === '::1' || /^127\./.test(value); }
+  /**
+   * 来源解析：直连只信真实 socket 对端。仅当对端是回环（本机 Tailscale daemon 反代）才解析 X-Forwarded-For，
+   * 从右向左取第一个非回环 IP：代理追加的真实客户端在右侧，客户端伪造的左侧项不可信。LAN/其他对端忽略该头。
+   */
+  function rateSource(req) {
+    const peer = normalizedPeer(req) || 'unknown';
+    if (!isLoopbackIp(peer)) return { ip: peer, viaTrustedLoopback: false };
+    const header = req.headers['x-forwarded-for'];
+    if (typeof header !== 'string' || !header || header.length > 4096) return { ip: peer, viaTrustedLoopback: true };
+    const parts = header.split(',').map((s) => s.trim().replace(/^::ffff:/, '')).filter(Boolean);
+    for (let i = parts.length - 1; i >= 0; i--) { const candidate = parts[i]; if (net.isIP(candidate) && !isLoopbackIp(candidate)) return { ip: candidate, viaTrustedLoopback: true }; }
+    return { ip: peer, viaTrustedLoopback: true };
+  }
+  /** 持久化桶键：只存带实例域的不可逆哈希，不落原始用户名/IP；SQLite 跨重启累计。 */
+  function rateBucketKey(scope, value) { return crypto.createHash('sha256').update(`fufu-rate-v1|${machineId}|${scope}|${value}`).digest('hex'); }
+  function retryText(ms) { return `请约 ${Math.max(1, Math.ceil(ms / 1000))} 秒后再试。`; }
+  function checkBucket(key, limit) {
+    const r = store.checkRateLimit(key, limit, Date.now());
+    if (r.blocked) throw new HttpError(429, 'auth_rate_limited', `尝试次数过多，${retryText(r.retryAfterMs)}`);
+  }
+  function recordFailure(key, windowMs) { return store.recordRateLimit(key, windowMs, Date.now()); }
+  /** 每次调用都消耗额度的持久化桶（注册、敏感 TOTP 管理）；失败登录另用 peek + record，避免成功登录耗额度。 */
+  function consumeBucket(scope, value, limit, windowMs) {
+    const r = store.recordRateLimit(rateBucketKey(scope, value), windowMs, Date.now());
+    if (r.count > limit) throw new HttpError(429, 'auth_rate_limited', `尝试次数过多，${retryText(r.retryAfterMs)}`);
   }
 
   /** 校验 TOTP 或一次性恢复码；成功后推进 counter/消耗恢复码防重放。秘密仅以 DPAPI 密文落盘。 */
@@ -328,7 +371,8 @@ export function createGateway(options = {}) {
     }
     let hashes = [];
     try { hashes = JSON.parse(account.totp_recovery_json || '[]'); } catch { return { ok: false }; }
-    const result = verifyRecoveryCode(code, hashes);
+    let result;
+    try { result = verifyRecoveryCode(code, hashes, { pepper: recoveryPepper({ create: false }) }); } catch { return { ok: false }; }
     if (!result.ok) return { ok: false };
     if (consume) store.setTotpRecoveryHashes(account.id, result.remaining, now);
     return { ok: true, method: 'recovery', remaining: result.remaining.length };
@@ -388,7 +432,7 @@ export function createGateway(options = {}) {
   async function handleApi(req, res, url) {
     const pathname = url.pathname;
     const method = req.method || 'GET';
-    const ip = normalizedPeer(req) || 'unknown';
+    const ip = rateSource(req).ip;
 
     if (pathname === '/api/ping' && method === 'GET') {
       return sendJson(res, 200, { ok: true, app: APP_ID, version: VERSION, serverName: config.serverName, time: Date.now() });
@@ -424,7 +468,7 @@ export function createGateway(options = {}) {
     }
 
     if (pathname === '/api/auth/register' && method === 'POST') {
-      hitLimit(registerAttempts, ip, 20, 10 * 60_000);
+      consumeBucket('register', ip, 20, 10 * 60_000);
       const body = await readJson(req, 16_384);
       let identity;
       try { identity = normalizeUsername(body.username); } catch (err) { throw new HttpError(400, 'invalid_username', err.message); }
@@ -466,22 +510,31 @@ export function createGateway(options = {}) {
     if (pathname === '/api/auth/login' && method === 'POST') {
       const body = await readJson(req, 8192);
       const rawUsername = String(body.username ?? '').normalize('NFKC').trim().toLowerCase();
-      // 双维度限速：账号桶阻止针对一个账号的分布式猜测；来源桶阻止单来源遍历大量用户名。
-      // 只使用真实 socket 对端，绝不读取客户端可伪造的 X-Forwarded-For。
-      hitLimit(authSourceAttempts, ip, 60, 5 * 60_000);
-      hitLimit(authAttempts, `account:${rawUsername || '(empty)'}`, 12, 5 * 60_000);
+      // 双维度持久化限速（SQLite）：仅失败计入，成功登录不会耗掉额度；账号桶阻止分布式猜一个账号，
+      // 来源桶阻止单来源遍历用户名。回环本地反代才解析 XFF 最右真实客户端，LAN/直连忽略该头。
+      const accountBucket = rateBucketKey('login-account', rawUsername || '(empty)');
+      const sourceBucket = rateBucketKey('login-source', ip);
+      checkBucket(accountBucket, 12); checkBucket(sourceBucket, 60);
+      const failLogin = () => { recordFailure(accountBucket, 5 * 60_000); recordFailure(sourceBucket, 5 * 60_000); };
       let account = null;
       try { account = rawUsername ? store.getAccountByUsernameNorm(normalizeUsername(body.username).usernameNorm) : null; } catch { account = null; }
       const ok = !!account && !account.disabled_at && verifyPassword(String(body.password ?? ''), account.password_hash);
-      if (!ok) throw new HttpError(401, 'invalid_credentials', '用户名或密码错误。');
+      if (!ok) { failLogin(); throw new HttpError(401, 'invalid_credentials', '用户名或密码错误。'); }
       if (account.totp_enabled_at) {
         const supplied = String(body.totpCode ?? '').trim();
-        if (!supplied) throw new HttpError(401, 'totp_required', '该账户已启用两步验证，请输入验证器 6 位验证码或恢复码。');
+        if (!supplied) { failLogin(); throw new HttpError(401, 'totp_required', '该账户已启用两步验证，请输入验证器 6 位验证码或恢复码。'); }
         if (!verifySecondFactor(account, supplied).ok) {
+          failLogin();
           store.addEvent({ deviceId: null, type: 'account.totp_login_failed', level: 'warn', message: `账户「${account.username}」的两步验证未通过`, data: { accountId: account.id } });
           throw new HttpError(401, 'totp_invalid', '两步验证码不正确、已过期或已使用；也可输入一次性恢复码。');
         }
       }
+      // 公网 Funnel 强制管理员 MFA：手动 CLI 开启也在此被实际状态拦截，不能靠旧会话或仅密码继续使用。
+      if (publicFunnelActive() && account.role === 'admin' && !account.totp_enabled_at) {
+        failLogin();
+        throw new HttpError(403, 'public_funnel_totp_required', 'Funnel 正处于公网开放状态，管理员必须先启用 TOTP。请先在电脑本机关闭 Funnel，登录手机绑定验证器后再开启。');
+      }
+      store.clearRateLimit(accountBucket, Date.now());
       const now = Date.now();
       const deviceId = randomId('dev', 6);
       const deviceName = cleanText(body.deviceName, 40) || '网页设备';
@@ -517,26 +570,26 @@ export function createGateway(options = {}) {
     if (pathname === '/api/account/totp' && method === 'GET') {
       const session = authSession(req);
       const account = store.getAccount(session.account.id);
-      let remaining = 0; try { remaining = JSON.parse(account?.totp_recovery_json || '[]').length; } catch { /* ignore */ }
-      return sendJson(res, 200, { enabled: !!account?.totp_enabled_at, recoveryCodesRemaining: account?.totp_enabled_at ? remaining : 0, pending: !account?.totp_enabled_at && !!account?.totp_secret_enc });
+      let hashes = []; try { hashes = JSON.parse(account?.totp_recovery_json || '[]'); } catch { /* ignore */ }
+      return sendJson(res, 200, { enabled: !!account?.totp_enabled_at, recoveryCodesRemaining: account?.totp_enabled_at ? hashes.length : 0, recoveryFormat: recoveryHashFormat(hashes), pending: !account?.totp_enabled_at && !!account?.totp_secret_enc });
     }
 
     if (pathname === '/api/account/totp/setup' && method === 'POST') {
       const session = authSession(req); const account = store.getAccount(session.account.id);
-      hitLimit(totpAttempts, `totp:${account.id}`, 10, 5 * 60_000);
+      consumeBucket('totp', account.id, 10, 5 * 60_000);
       const body = await readJson(req, 8192);
       if (!account || !verifyPassword(String(body.currentPassword ?? ''), account.password_hash)) throw new HttpError(400, 'current_password_invalid', '当前密码不正确。');
       if (account.totp_enabled_at) throw new HttpError(409, 'totp_already_enabled', '该账户已经启用两步验证；如需更换设备请先验证并关闭，再重新绑定。');
       let secret, recoveryCodes, secretEnc;
       try { secret = generateTotpSecret(); secretEnc = protectSecret(secret); } catch (err) { throw new HttpError(500, 'totp_protect_failed', `无法安全保护两步验证密钥：${err?.message || err}`); }
       recoveryCodes = generateRecoveryCodes(10);
-      store.setTotpPending(account.id, { secretEnc, recoveryHashes: hashRecoveryCodes(recoveryCodes), now: Date.now() });
+      store.setTotpPending(account.id, { secretEnc, recoveryHashes: hashRecoveryCodes(recoveryCodes, recoveryPepper({ create: true })), now: Date.now() });
       return sendJson(res, 200, { ok: true, enabled: false, secret, otpauthUri: otpauthUri({ secret, username: account.username, issuer: 'Fufu' }), recoveryCodes, expiresInSeconds: 600 });
     }
 
     if (pathname === '/api/account/totp/enable' && method === 'POST') {
       const session = authSession(req); const account = store.getAccount(session.account.id);
-      hitLimit(totpAttempts, `totp:${account.id}`, 10, 5 * 60_000);
+      consumeBucket('totp', account.id, 10, 5 * 60_000);
       const body = await readJson(req, 8192);
       if (account.totp_enabled_at) throw new HttpError(409, 'totp_already_enabled', '两步验证已经启用。');
       if (!account.totp_secret_enc) throw new HttpError(400, 'totp_setup_required', '请先获取验证器密钥并添加到验证器 App。');
@@ -550,7 +603,7 @@ export function createGateway(options = {}) {
 
     if (pathname === '/api/account/totp/disable' && method === 'POST') {
       const session = authSession(req); const account = store.getAccount(session.account.id);
-      hitLimit(totpAttempts, `totp:${account.id}`, 10, 5 * 60_000);
+      consumeBucket('totp', account.id, 10, 5 * 60_000);
       const body = await readJson(req, 8192);
       if (!account?.totp_enabled_at) throw new HttpError(400, 'totp_not_enabled', '该账户当前没有启用两步验证。');
       if (!verifyPassword(String(body.currentPassword ?? ''), account.password_hash)) throw new HttpError(400, 'current_password_invalid', '当前密码不正确。');
@@ -562,12 +615,12 @@ export function createGateway(options = {}) {
 
     if (pathname === '/api/account/totp/recovery-codes' && method === 'POST') {
       const session = authSession(req); const account = store.getAccount(session.account.id);
-      hitLimit(totpAttempts, `totp:${account.id}`, 10, 5 * 60_000);
+      consumeBucket('totp', account.id, 10, 5 * 60_000);
       const body = await readJson(req, 8192);
       if (!account?.totp_enabled_at) throw new HttpError(400, 'totp_not_enabled', '请先启用两步验证。');
       if (!verifyPassword(String(body.currentPassword ?? ''), account.password_hash)) throw new HttpError(400, 'current_password_invalid', '当前密码不正确。');
       if (!verifySecondFactor(account, body.code).ok) throw new HttpError(400, 'totp_code_invalid', '验证码或恢复码不正确、已过期或已使用，未更新恢复码。');
-      const recoveryCodes = generateRecoveryCodes(10); store.setTotpRecoveryHashes(account.id, hashRecoveryCodes(recoveryCodes), Date.now());
+      const recoveryCodes = generateRecoveryCodes(10); store.setTotpRecoveryHashes(account.id, hashRecoveryCodes(recoveryCodes, recoveryPepper({ create: true })), Date.now());
       store.addEvent({ deviceId: session.device.id, type: 'account.totp_recovery_rotated', level: 'warn', message: `账户「${account.username}」重新生成了 TOTP 恢复码，旧恢复码立即失效`, data: { accountId: account.id } });
       return sendJson(res, 200, { ok: true, recoveryCodes });
     }
@@ -970,7 +1023,9 @@ export function createGateway(options = {}) {
       const admin = store.getDefaultAdmin();
       if (admin && admin.role === 'admin' && !admin.disabled_at) defaultAdminPending = verifyPassword(DEFAULT_ADMIN_INITIAL_PASSWORD, admin.password_hash);
     } catch { /* 仅作首次配置提示，不影响控制台读取 */ }
-    return { version: 1, completed: !!config.onboardingCompletedAt, completedAt: config.onboardingCompletedAt, defaultAdminPending };
+    let adminsWithoutTotp = 0;
+    try { adminsWithoutTotp = Number(store.db.prepare("SELECT COUNT(*) AS n FROM accounts WHERE role = 'admin' AND disabled_at IS NULL AND totp_enabled_at IS NULL").get().n); } catch { adminsWithoutTotp = 0; }
+    return { version: 1, completed: !!config.onboardingCompletedAt, completedAt: config.onboardingCompletedAt, defaultAdminPending, adminsWithoutTotp };
   }
 
   // 仅探测固定回环候选端口，不接受任何 URL 参数；用于首次向导展示“已经在本机运行”的兼容服务及模型 ID。
@@ -1262,6 +1317,10 @@ export function createGateway(options = {}) {
         }
         if (body.acknowledgePublicRisk !== true) {
           throw new HttpError(400, 'public_risk_ack_required', 'Funnel 会把登录入口开放给整个互联网，请明确确认风险后再开启。');
+        }
+        const adminsWithoutTotp = Number(store.db.prepare("SELECT COUNT(*) AS n FROM accounts WHERE role = 'admin' AND disabled_at IS NULL AND totp_enabled_at IS NULL").get().n);
+        if (adminsWithoutTotp > 0) {
+          throw new HttpError(403, 'public_funnel_totp_required', '公网 Funnel 要求所有可用管理员先启用 TOTP 两步验证。请先在私有网络/本机登录管理员账户完成绑定，再开启公网入口。');
         }
         const before = getTailscale();
         if (!before.available) throw new HttpError(503, 'tailscale_unavailable', '没有在电脑上检测到 Tailscale，请先安装并登录电脑端 Tailscale。');

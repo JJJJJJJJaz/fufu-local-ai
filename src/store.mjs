@@ -15,6 +15,9 @@ export class Store {
     this.file = path.join(dataDir, 'jinshan.db');
     this.db = new DatabaseSync(this.file);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+    // v0.7 认证限速持久化：只存带域哈希的键，跨重启累计；不含原始 IP/用户名。
+    this.db.exec(`CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL, reset_at INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS idx_rate_limits_reset ON rate_limits(reset_at);`);
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS accounts (
         id TEXT PRIMARY KEY,
@@ -255,6 +258,28 @@ export class Store {
     this.db.prepare("UPDATE accounts SET totp_secret_enc = ?, totp_recovery_json = ?, totp_enabled_at = NULL, totp_last_counter = -1, updated_at = ? WHERE id = ?").run(secretEnc, JSON.stringify(recoveryHashes), now, id);
     return this.getAccount(id);
   }
+
+  checkRateLimit(key, limit, now = Date.now()) {
+    const row = this.db.prepare('SELECT count, reset_at FROM rate_limits WHERE key = ?').get(key);
+    if (!row || row.reset_at <= now) return { blocked: false, count: 0, retryAfterMs: 0 };
+    return { blocked: Number(row.count) >= limit, count: Number(row.count), retryAfterMs: Math.max(0, Number(row.reset_at) - now) };
+  }
+
+  /** 原子累加一个固定窗口计数；供失败计数或需要计每次调用的资源使用。返回最新计数，不在此决定是否拒绝。 */
+  recordRateLimit(key, windowMs, now = Date.now()) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare('SELECT count, reset_at FROM rate_limits WHERE key = ?').get(key);
+      let count, resetAt;
+      if (!row || row.reset_at <= now) { count = 1; resetAt = now + windowMs; this.db.prepare('INSERT INTO rate_limits(key, count, reset_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET count = excluded.count, reset_at = excluded.reset_at').run(key, count, resetAt); }
+      else { count = Number(row.count) + 1; resetAt = Number(row.reset_at); this.db.prepare('UPDATE rate_limits SET count = ? WHERE key = ?').run(count, key); }
+      if (Math.random() < 0.08) this.db.prepare('DELETE FROM rate_limits WHERE reset_at <= ?').run(now);
+      this.db.exec('COMMIT');
+      return { count, resetAt, retryAfterMs: Math.max(0, resetAt - now) };
+    } catch (err) { try { this.db.exec('ROLLBACK'); } catch { /* ignore */ } throw err; }
+  }
+
+  clearRateLimit(key) { this.db.prepare('DELETE FROM rate_limits WHERE key = ?').run(key); }
 
   enableTotp(id, { counter, now }) {
     const r = this.db.prepare('UPDATE accounts SET totp_enabled_at = ?, totp_last_counter = ?, updated_at = ? WHERE id = ? AND totp_secret_enc <> ?').run(now, counter, now, id, '');

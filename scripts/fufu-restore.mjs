@@ -23,5 +23,6 @@ try {
   console.log(`恢复成功：${res.restored.join(', ')} → ${dataDir}`);
   console.log(`恢复前安全快照：${res.safetyBackup || '（此前无数据）'}`);
   console.log(`加密：${res.encrypted ? (res.encryptionMode === 'passphrase' ? '口令加密 + GCM 完整性认证' : '本机 DPAPI 密钥加密 + GCM 完整性认证') : '旧版明文归档（兼容读取，建议重新备份）'}`);
+  if (res.compatibility?.totpAccountsNeedingReset?.length) console.log(`⚠ 跨电脑/Windows 用户兼容性：账户 ${res.compatibility.totpAccountsNeedingReset.join('、')} 的 TOTP 密钥由旧电脑 DPAPI 保护，无法在新环境解密。请在本机新控制台重置该账户密码（会清除 TOTP 与旧会话），登录后重新绑定验证器。未自动关闭 MFA。`);
   console.log('现在可以重新启动芙芙。跨电脑恢复时：SQLite 聊天记录保留；模型 API Key 的 DPAPI 密文无法在新电脑解密，请在控制台重新填写；管理员登录密码是数据库中的 scrypt 哈希可继续使用，电脑控制台管理密钥会在新电脑重新生成。');
 } catch (err) { console.error('[fufu-restore] FAILED:', err?.message || err); process.exitCode = 1; }
