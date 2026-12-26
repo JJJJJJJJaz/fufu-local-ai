@@ -52,8 +52,8 @@ async function run() {
 
   await ph.navigate(base + '/');
   await ph.waitFor(`!!document.getElementById('firstRunNotice') && !!document.querySelector('.first-run-accept')`, { timeout: 10000, label: 'first-run copyright notice shown on phone' });
-  const noticePhone = await evaluate(`({ text: document.getElementById('firstRunNotice').textContent, href: document.querySelector('.first-run-repo').getAttribute('href'), stored: localStorage.getItem('fufu.firstRunNotice.v1') })`);
-  for (const kw of ['公开源代码项目', 'JJJJJJJJaz', '付款记录', '聊天截图', '全额退款', '拒绝退款', '以侵权名义举报并追究', '禁止任何人', '商业开发', '不得修改源代码', 'github.com/JJJJJJJJaz/fufu-local-ai']) {
+  const noticePhone = await evaluate(`({ text: document.getElementById('firstRunNotice').textContent, href: document.querySelector('.first-run-repo').getAttribute('href'), stored: localStorage.getItem('fufu.firstRunNotice.v2') })`);
+  for (const kw of ['开源项目', 'JJJJJJJJaz', 'GNU AGPL v3.0', '商业许可', '提供对应源代码', '第 13 条', '商业使用', '不提供任何担保', 'github.com/JJJJJJJJaz/fufu-local-ai']) {
     assert.ok(noticePhone.text.includes(kw), `首次使用弹窗缺少声明内容：${kw}`);
   }
   assert.equal(noticePhone.href, 'https://github.com/JJJJJJJJaz/fufu-local-ai');
@@ -61,8 +61,8 @@ async function run() {
   await sleep(300);
   await ph.screenshot(path.join(SHOTS, '00-phone-first-run-notice.png'));
   await evaluate(`document.querySelector('.first-run-accept').click()`);
-  await ph.waitFor(`!document.getElementById('firstRunNotice') && localStorage.getItem('fufu.firstRunNotice.v1') === '1'`, { label: 'first-run notice acknowledged' });
-  step('首次打开手机网页先显示版权与非商业声明、GitHub 地址、付费退款/侵权提醒；确认后记住已读');
+  await ph.waitFor(`!document.getElementById('firstRunNotice') && localStorage.getItem('fufu.firstRunNotice.v2') === '2'`, { label: 'first-run notice acknowledged' });
+  step('首次打开手机网页先显示 AGPL-3.0-or-later 与商业双许可、网络源代码义务、GitHub 地址；确认后记住已读');
   await ph.waitFor(`!document.getElementById('authView').hidden && document.getElementById('appShell').hidden`, { label: 'auth login view visible' });
   assert.equal(await evaluate(`matchMedia('(prefers-color-scheme: dark)').matches`), false, '预览应为浅色主题');
   assert.equal(await evaluate(`document.getElementById('authSubmit').offsetWidth > 0`), true);
@@ -332,8 +332,8 @@ async function run() {
   await evaluate(`document.getElementById('aboutBtn').click()`);
   await ph.waitFor(`!document.getElementById('aboutSheet').hidden && document.getElementById('drawer').getAttribute('aria-hidden') === 'true'`, { label: 'phone about sheet opens from sidebar' });
   const aboutPhone = await evaluate(`({ text: document.getElementById('aboutSheet').textContent, ver: document.getElementById('aboutVersion').textContent, detail: document.getElementById('aboutVersionDetail').textContent })`);
-  assert.equal(aboutPhone.ver, 'v0.1.2');
-  assert.equal(aboutPhone.detail, '0.1.2');
+  assert.equal(aboutPhone.ver, 'v0.2.0');
+  assert.equal(aboutPhone.detail, '0.2.0');
   for (const kw of ['上下文自动压缩', '你的对话在哪里', 'qrcode-generator', '你的问题，由你自己的电脑回答']) assert.ok(aboutPhone.text.includes(kw), `手机关于页缺少：${kw}`);
   await sleep(350);
   await ph.screenshot(path.join(SHOTS, '19-phone-about.png'));
@@ -349,10 +349,10 @@ async function run() {
   await ad.waitFor(`!!document.getElementById('firstRunNotice') && !!document.querySelector('.first-run-accept')`, { timeout: 10000, label: 'first-run notice shown on admin console' });
   const noticeAdmin = await ae(`({ text: document.getElementById('firstRunNotice').textContent, href: document.querySelector('.first-run-repo').getAttribute('href') })`);
   assert.equal(noticeAdmin.href, 'https://github.com/JJJJJJJJaz/fufu-local-ai');
-  for (const kw of ['JJJJJJJJaz', '付费', '退款', '商家拒绝退款', '侵权名义', '商业开发', '核心内容']) assert.ok(noticeAdmin.text.includes(kw), `电脑端首用声明缺少：${kw}`);
+  for (const kw of ['JJJJJJJJaz', 'AGPL', '商业许可', '不提供任何担保', '商业使用', '源代码']) assert.ok(noticeAdmin.text.includes(kw), `电脑端首用声明缺少：${kw}`);
   await ae(`document.querySelector('.first-run-accept').click()`);
-  await ad.waitFor(`!document.getElementById('firstRunNotice') && localStorage.getItem('fufu.firstRunNotice.v1') === '1'`, { label: 'admin first-run notice acknowledged' });
-  step('电脑控制台首次打开同样先显示版权与退款声明，确认后记住已读');
+  await ad.waitFor(`!document.getElementById('firstRunNotice') && localStorage.getItem('fufu.firstRunNotice.v2') === '2'`, { label: 'admin first-run notice acknowledged' });
+  step('电脑控制台首次打开同样先显示版权与 AGPL/商业双许可声明，确认后记住已读');
   await ad.waitFor(`!!document.querySelector('.lock-card') && !!document.getElementById('unlockForm')`, { timeout: 10000, label: 'admin lock screen appears without token' });
   assert.match(await ae(`document.querySelector('.lock-card h2').textContent`), /需要电脑端管理密钥/);
   assert.equal(await ae(`document.getElementById('adminTokenInput').type`), 'password');
@@ -575,7 +575,7 @@ async function run() {
   assert.equal(await ae(`!!document.querySelector('.side-nav .nav-item[data-view="about"]')`), true);
   await ae(`document.querySelector('.nav-item[data-view="about"]').click()`);
   await ad.waitFor(`!!document.querySelector('.about-page') && document.getElementById('sectionTitle').textContent === '关于芙芙'`, { label: 'admin about page' });
-  assert.equal(await ae(`document.querySelector('.about-hero-main h2').textContent.replace(/\\s+/g, ' ').trim()`), '芙芙 v0.1.2');
+  assert.equal(await ae(`document.querySelector('.about-hero-main h2').textContent.replace(/\\s+/g, ' ').trim()`), '芙芙 v0.2.0');
   const aboutAdmin = await ae(`document.querySelector('.about-page').textContent`);
   for (const kw of ['隐私与信任边界', '上下文自动压缩', 'qrcode-generator', '自动回退为只保留最近原文', '它是什么']) assert.ok(aboutAdmin.includes(kw), `电脑关于页缺少：${kw}`);
   await sleep(350);

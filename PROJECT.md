@@ -8,10 +8,10 @@
 |---|---|
 | 产品名称 | **芙芙**（Fufu） |
 | 桌面入口 / 安装包名称 | **芙芙启动器** |
-| 版本 | `v0.1.1`（Windows 桌面/网关/前端与 Android 壳配套版本；v0.1.1 新增图形化首次配置向导；Windows 未做商业代码签名，APK 用项目自有本地密钥签名） |
+| 版本 | `v0.2.0`（自 v0.2.0 起代码按 GNU AGPL-3.0-or-later + 商业双许可；桌面 0.2.0 / Android 壳 0.2.0；Windows 未做 Authenticode，APK 用项目自有密钥签名） |
 | 作者 / 版权人 | GitHub 账号 **JJJJJJJJaz** |
 | 官方仓库 | https://github.com/JJJJJJJJaz/fufu-local-ai |
-| 许可 | Fufu Public Source Non-Commercial License 1.0（自定义公开源代码非商业许可；见 [LICENSE](LICENSE)） |
+| 许可 | GNU AGPL-3.0-or-later + 商业双许可；见 [LICENSE](LICENSE)、[COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)、[CLA.md](CLA.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。v0.1.2 及更早版本保留其原许可 |
 | 技术栈 | Node.js ≥22.5、内置 `node:sqlite`、原生 ESM、原生前端、Windows DPAPI、可选 Tailscale Funnel；桌面版 Electron 34.5.8 托盘壳 + 随包 Node.js 26.13.0 + .NET Framework WinForms 安装/卸载器；本地模型自动启动监督器（`src/model-launcher.mjs`，HTTP 健康判定/子进程树管理）；Android 原生 Java WebView + aapt2/javac/d8/apksigner |
 | 内部兼容标识 | `jinshan` / `JINSHAN_*` / `jinshan.db` 等前缀仅作历史数据与配置兼容，不代表对外品牌 |
 
@@ -22,7 +22,7 @@
 - **本地优先**：模型调用、账户、对话原文、日志留在用户自己的电脑。
 - **账户私有**：用户名 + 密码登录；新账户必须本机邀请码；设备归属账户。
 - **记忆可续**：较早对话压缩成结构化摘要，最近原文保留；原始消息永不因此删除。
-- **明示许可**：免费公开源代码，但禁止未经批准商业使用与核心改写；首次使用明确显示版权、唯一仓库、付费退款与侵权提醒。
+- **明示许可（v0.2.0）**：GNU AGPL-3.0-or-later + 商业双许可。允许遵守 AGPL 的使用、修改、分发与商业用途；无法履行 AGPL 的闭源/专有用途需商业授权。首次声明简洁列明版权、官方仓库、网络源代码义务、商业许可和无担保。
 - **可自托管**：不绑定特定模型供应商、个人域名、云数据库或第三方业务网关。
 - **水元素视觉主题（芙宁娜风格配色）**：手机网页明暗双主题、电脑控制台与 Android 原生壳统一采用珍珠白、湖水青、皇家蓝、深海军蓝；香槟金与玫瑰红仅作少量语义点缀。网页、PWA、Windows、安装器与 Android 的图标统一来自项目版权人提供的插画母图 `public/branding/fufu-mascot.jpg`，由 `scripts/make_icons.py` 生成；不声明任何第三方官方授权或合作，对外分发前应确认插画/角色素材权利。
 
@@ -30,7 +30,7 @@
 
 ### 手机端（浏览器网页，PWA 可选）
 
-- 首次打开先显示版权/非商业声明弹窗：官方 GitHub 仓库、付费退款建议、商家拒绝退款后的侵权举报说明；点击确认后本浏览器记住已读。
+- 首次打开先显示版权/AGPL/商业双许可声明：GNU AGPL v3.0+、对应源代码与网络第13条义务、版权与唯一官方仓库、不提供担保；不再包含退款/侵权追责长段。点击确认后本浏览器按 `fufu.firstRunNotice.v2` 记住新版声明。
 - 未登录只显示登录/注册页；旧扫码直绑已停用。
 - 用户名 + 密码登录；注册需填写本机邀请码、确认密码、设备名。
 - 登录即绑定当前设备到账户，并同步该账户全部历史对话与完整消息正文。
@@ -139,9 +139,9 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 首次使用声明由 `public/notice.js` 固定：
 
 - 作者/版权人 GitHub `JJJJJJJJaz`；唯一官方仓库 `https://github.com/JJJJJJJJaz/fufu-local-ai`。
-- 芙芙是免费公开源代码项目、不是付费商品；付费用户保存付款/聊天/交付截图向商家申请退款。
-- 商家拒绝退款可通过 GitHub 联系作者并提供证据，作者将以侵权名义举报并追究商家责任。
-- 禁止商业开发、销售、付费分发、盈利；未经作者事先明确批准不得修改源代码等核心内容；不得删除/隐藏或绕过声明。
+- 芙芙按 GNU AGPL-3.0-or-later 开源并提供商业双许可；个人使用免费，符合 AGPL 的商业使用也允许。
+- 无法履行 AGPL 的闭源集成/专有商业发行须事先取得书面商业许可；第三方收费安装/托管不代表作者官方授权。
+- 分发修改版须保留声明并提供对应源代码；网络交互服务按 AGPL 第13条提供源代码获取方式；不得冒充官方或删除声明。
 - 手机网页和电脑控制台首次加载都显示；`localStorage['fufu.firstRunNotice.v1']='1'` 记住已读；换浏览器/清站点数据再次显示。
 
 ## 10. 配置与环境变量
@@ -177,6 +177,7 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 - 通用公开发行包审计：Windows 安装包在当前通用源码上重建，并内置上述**去个人化通用 APK**（不是维护者个人 APK）；扫描暂存应用全部文本文件无个人 Funnel、模型路径、QQ 邮箱或本机数据目录残留，应用资源中不存在真实数据库、密钥、管理员令牌或 `model-services.json`；内置 APK 与通用构建信息 SHA-256 一致，`mobile/release.json` 标明 `desktopVersion=0.1.0`、`versionName=0.1.1`、`versionCode=2`，可供其他自托管电脑自动发布给其配套通用手机端。Windows 安装包未做 Authenticode 代码签名。
 - v0.1.1 通用公开发行审计：Windows 安装包 `Fufu-Setup-0.1.1.exe` 为 **157,571,796 字节**，SHA-256 `84ef06cf4e02fc6372c8986e877484c20c93d08f609840a9e06488e0b007860d`，安装器文件/产品版本 `0.1.1.0`；暂存桌面 package、网关门禁版本、手机/电脑前端版本均为 `0.1.1`。再次全量重建并扫描暂存文本 37 个文件，无个人域名、路径、QQ 邮箱残留；无真实数据库、密钥、管理令牌或模型服务配置。内置通用 APK 仍为同一签名通用包（628,256 字节，SHA-256 `13ee3c1f72fbbee55d7ca10764a74e30277d2368cb5d2f828c697e33f82f3869`），`mobile/release.json` 的 `desktopVersion=0.1.1`；打包的 server/config/onboarding/admin/app/sw 文件哈希与提交源逐一一致。Windows 安装包仍未做 Authenticode 签名。
 - v0.1.2 通用公开发行审计：Windows 安装包 `Fufu-Setup-0.1.2.exe` 为 **157,585,555 字节**，SHA-256 `e8f857575dabb01be30118545c40b551c35742a92e78c0d91f74033fbf2d4369`，安装器版本0.1.2.0；暂存 package/gateway/Electron main与桌面/手机前端均0.1.2（Android 原生壳独立保持0.1.1/versionCode2）。扫描暂存文本38文件私有标记0命中，打包代码哈希与源一致；内置 APK SHA仍 `13ee3c…f3869`，mobile release `desktopVersion=0.1.2`。本地后端46项通过、主浏览器41项通过；远端托管CI三job绿色记录见 `actions/runs/51949681988`，后续提交由CI重新验证。Windows安装包未做Authenticode签名。
+- v0.2.0 开源双许可改版：`LICENSE` 为 GNU AGPL v3.0 官方全文（SPDX `AGPL-3.0-or-later` 文本）加版权/商业双许可头；新增 `COMMERCIAL-LICENSE.md`、`CLA.md`，更新 `CONTRIBUTING.md`。桌面/网关/前端/安装器与 Android 原生壳统一 `0.2.0`，Android versionCode 3；通用 APK 使用正式签名 v2+v3，`default_server_url=""`，内嵌资源含 AGPL/商业双许可文案且无退款旧段；Windows 安装器随包附带 LICENSE/商业许可/CLA/贡献规则，隐私扫描仅文档中“已移除退款段”的历史说明命中，不含真实私钥、数据或域名。最终资产哈希与CI状态以 GitHub Release `v0.2.0`、SHA256SUMS.txt 与 Actions 记录为准。v0.1.2 及更早发行继续按其原许可保留，新贡献流程为 DCO + CLA。
 - 未验证/未包含：Android 真机运行与兼容性、真实手机蜂窝网络实际体验、真实模型特定表现、iOS IPA、离线端侧推理、备份恢复导入、数据库整体加密、账户停用/恢复 UI（已实现的是永久删除）、并发配额。
 
 ## 12. 路线图与部署边界
@@ -186,8 +187,8 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 3. **Android APK（v0.1.1 已构建签名并内置应用更新，待真机验证）**：原生 Java WebView，首次配置服务器地址并持久化；支持预置默认地址的定制构建、同一主机导航、外部链接交系统、连接/TLS错误原生重试、后台保留登录态。电脑端可由发布脚本或随桌面安装包内置 APK 自动发布配套版本，App 启动/恢复时检查、下载校验并经系统安装器用户确认升级。后续：真机端到端验证更新与各 ROM 授权差异、必要时原生文件选择/通知、签名密钥长期备份、商店上架前政策与素材授权评估。
 4. 后续：更多模型适配、可选数据库/导出加密；备份恢复此前用户表示可忽略、未排期。首次向导的预设+固定端口发现已交付，但完整模型下载器/自动安装任意本地引擎不在本版。
 
-公开上游只包含通用源代码、占位默认值与测试数据；真实密钥、个人数据、真实配置和私有部署文件独立保存在使用者本地，不进入上游。修改核心源码、商业使用或衍生发布须取得版权人 `JJJJJJJJaz` 事先明确批准。
+公开上游只包含通用源代码、占位默认值与测试数据；真实密钥、个人数据、真实配置和私有部署文件独立保存在使用者本地，不进入上游。使用与分发依 [LICENSE](LICENSE) 的 AGPL-3.0-or-later 或另行商业许可；贡献流程见 CONTRIBUTING/CLA。
 
 ---
 
-最后更新：2026-12-26 · 芙芙 `v0.1.1` 通用公开发行（Windows 桌面安装包、Android 配套 APK、GitHub Releases；新增五步图形化首次配置向导、常见本机模型服务探测、管理员安全提醒与连接二维码） · Copyright © 2026 JJJJJJJJaz. All rights reserved.
+最后更新：2026-12-26 · 芙芙 `v0.2.0`（改为 GNU AGPL-3.0-or-later + 商业双许可，首次声明精简，发布含桌面与 Android 新壳的通用二进制） · Copyright © 2026 JJJJJJJJaz.

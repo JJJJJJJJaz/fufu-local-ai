@@ -13,8 +13,8 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("芙芙启动器")]
 [assembly: AssemblyCompany("JJJJJJJJaz")]
 [assembly: AssemblyDescription("芙芙启动器 Windows 安装向导")]
-[assembly: AssemblyVersion("0.1.2.0")]
-[assembly: AssemblyFileVersion("0.1.2.0")]
+[assembly: AssemblyVersion("0.2.0.0")]
+[assembly: AssemblyFileVersion("0.2.0.0")]
 
 namespace FufuSetup
 {
@@ -124,7 +124,7 @@ namespace FufuSetup
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\FufuLauncher"))
             {
                 key.SetValue("DisplayName", "芙芙启动器");
-                key.SetValue("DisplayVersion", "0.1.2");
+                key.SetValue("DisplayVersion", "0.2.0");
                 key.SetValue("Publisher", "JJJJJJJJaz");
                 key.SetValue("InstallLocation", dir);
                 key.SetValue("DisplayIcon", icon);
@@ -181,7 +181,7 @@ namespace FufuSetup
             Panel header = new Panel { Dock = DockStyle.Top, Height = 136, BackColor = Color.FromArgb(37, 28, 22) };
             Label title = new Label { Text = "芙芙启动器", ForeColor = Color.FromArgb(252, 239, 222), Font = new Font("Microsoft YaHei UI", 24f, FontStyle.Bold), AutoSize = true, Location = new Point(30, 22), BackColor = Color.Transparent };
             Label sub = new Label { Text = "本地 AI 网关桌面入口 · Windows 安装向导", ForeColor = Color.FromArgb(224, 153, 109), Font = new Font("Microsoft YaHei UI", 10.5f), AutoSize = true, Location = new Point(33, 77), BackColor = Color.Transparent };
-            Label version = new Label { Text = "v0.1.2", ForeColor = Color.FromArgb(232, 187, 146), Font = new Font("Consolas", 10f), AutoSize = true, Location = new Point(580, 29), BackColor = Color.Transparent };
+            Label version = new Label { Text = "v0.2.0", ForeColor = Color.FromArgb(232, 187, 146), Font = new Font("Consolas", 10f), AutoSize = true, Location = new Point(580, 29), BackColor = Color.Transparent };
             header.Controls.Add(title); header.Controls.Add(sub); header.Controls.Add(version); Controls.Add(header);
 
             Label intro = new Label { Text = "把芙芙安装到这台电脑：\r\n• 生成桌面与开始菜单快捷方式，可在系统托盘后台运行\r\n• 独立窗口打开电脑控制台，随包提供 Node 网关与网页应用\r\n• 支持开机自启、阻止睡眠；保留已有用户数据", AutoSize = false, Location = new Point(34, 158), Size = new Size(590, 82), ForeColor = Color.FromArgb(78, 64, 52) };

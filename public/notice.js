@@ -1,41 +1,42 @@
 /**
- * 首次使用声明：版权、非商业限制、核心修改审批、付费退款与侵权提醒。
- * 该声明是项目许可的一部分，分发/修改时不得删除、隐藏或绕过。
+ * 首次使用声明：开源许可、商业双许可、版权与官方仓库。
+ * 本声明是 Appropriate Legal Notices 的一部分；分发修改版时不得删除、隐藏或绕过。
  */
 export const PROJECT_NOTICE = Object.freeze({
-  version: '1',
-  storageKey: 'fufu.firstRunNotice.v1',
+  version: '2',
+  storageKey: 'fufu.firstRunNotice.v2',
   author: 'JJJJJJJJaz',
   repoUrl: 'https://github.com/JJJJJJJJaz/fufu-local-ai',
-  licenseName: 'Fufu Public Source Non-Commercial License 1.0'
+  licenseName: 'GNU AGPL v3.0-or-later',
+  commercialUrl: 'https://github.com/JJJJJJJJaz/fufu-local-ai/blob/main/COMMERCIAL-LICENSE.md'
 });
 
 export function firstRunNoticeHtml() {
   return `<div class="first-run-card" role="dialog" aria-modal="true" aria-labelledby="firstRunTitle" aria-describedby="firstRunDesc">
-    <div class="first-run-badge"><span class="first-run-dot"></span>OFFICIAL FREE EDITION · 非商业公开源代码</div>
-    <h2 id="firstRunTitle">这是 ${PROJECT_NOTICE.author} 的公开源代码项目</h2>
-    <p id="firstRunDesc" class="first-run-lead">「芙芙」由作者免费公开源代码，<strong>不是付费商品</strong>。如果你从任何商家、个人或平台付费购买、付费安装或付费获取了本项目，该收费行为未经作者授权。</p>
+    <div class="first-run-badge"><span class="first-run-dot"></span>OFFICIAL EDITION · 开源软件 · AGPL-3.0-or-later</div>
+    <h2 id="firstRunTitle">芙芙是 ${PROJECT_NOTICE.author} 的开源项目</h2>
+    <p id="firstRunDesc" class="first-run-lead">「芙芙」是免费公开源代码的本地 AI 项目，按 <strong>GNU AGPL v3.0 或更高版本</strong>发布；同时提供独立的商业许可。你可以使用、研究、修改和分享，商业使用也受 AGPL 允许，但必须遵守其条款。</p>
     <div class="first-run-refund">
-      <div class="first-run-refund-head"><span class="first-run-icon">!</span><strong>如果你是付费使用的，请立即申请退款</strong></div>
-      <p>请保留<strong>付款记录、聊天截图、商品页面和交付内容截图</strong>，凭这些证据联系收款商家，明确要求全额退款。</p>
-      <p>如果商家拒绝退款：请通过下方的 GitHub 仓库联系我，并附上付款与商家拒绝退款的截图。我会以<strong>侵权名义举报并追究该商家的责任</strong>，包括向支付渠道、平台和必要时的法律途径主张权利。</p>
-      <p class="first-run-small">请不要先确认收货或删除订单记录；也不要相信“付费后才能使用/解锁正版”的说法。</p>
+      <div class="first-run-refund-head"><span class="first-run-icon">i</span><strong>使用前请了解你的权利与义务</strong></div>
+      <p><strong>个人自用</strong>无需付费，也不需要向任何人申请许可。</p>
+      <p>如果你取得或分发修改版，需要按 AGPL 提供对应源代码并保留本声明；若你通过网络向用户提供修改后的版本，还要按 AGPL 第 13 条向这些用户提供对应源代码的获取方式。</p>
+      <p class="first-run-small">第三方商家提供的收费安装、托管或售后服务不代表作者官方授权。闭源集成、专有商业发行等无法履行 AGPL 的用途，须另行取得作者书面商业许可。</p>
     </div>
     <div class="first-run-license">
-      <strong>使用前请务必了解</strong>
+      <strong>许可摘要（完整条款以 LICENSE 为准）</strong>
       <ul>
-        <li>本项目版权归 GitHub 账号 <b>${PROJECT_NOTICE.author}</b> 所有。</li>
-        <li><b>禁止任何人</b>将本项目用于商业开发、销售、付费分发、付费服务或其他盈利行为。</li>
-        <li>未经 <b>${PROJECT_NOTICE.author}</b> 事先明确批准，<b>不得修改源代码等核心内容</b>，不得制作或发布衍生版本。</li>
-        <li>不得删除、隐藏或绕过本声明、版权声明与许可条款。</li>
+        <li>版权所有 © 2026 <b>${PROJECT_NOTICE.author}</b>。</li>
+        <li>开源许可：<b>AGPL-3.0-or-later</b>，包含专利授权与网络使用源代码义务。</li>
+        <li>商业双许可：不愿或无法遵守 AGPL 的商业用途，需另行取得作者授权；AGPL 本身不禁止商业使用。</li>
+        <li>请勿删除或绕过版权与许可声明；不得冒充作者官方版本或作出未经授权的背书。</li>
       </ul>
-      <p>本项目的源代码公开但附带非商业限制，不等同于可自由商用或随意改写的宽松开源许可；完整条款以仓库 <code>LICENSE</code> 为准。</p>
+      <p>本项目不提供任何担保，除非适用法律要求或另行书面约定。插画、名称、商标及第三方组件的权利不因代码许可自动授予。</p>
     </div>
     <a class="first-run-repo" href="${PROJECT_NOTICE.repoUrl}" target="_blank" rel="noopener noreferrer">
       <span>唯一官方 GitHub 仓库</span><strong>${PROJECT_NOTICE.repoUrl.replace('https://', '')}</strong>
     </a>
     <button type="button" class="first-run-accept">我已阅读并了解，继续使用</button>
-    <p class="first-run-foot">Copyright © 2026 ${PROJECT_NOTICE.author} · All rights reserved.</p>
+    <p class="first-run-foot">Copyright © 2026 ${PROJECT_NOTICE.author} · GNU AGPL v3.0-or-later · see LICENSE</p>
   </div>`;
 }
 

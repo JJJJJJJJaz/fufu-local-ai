@@ -59,13 +59,13 @@ import org.json.JSONObject;
  *
  * 本文件只负责：保存服务器地址、承载官方手机网页、处理返回键/外链/错误重试。
  * 不包含模型密钥或账户数据库；登录、邀请码、同步、版权与首用声明全部由电脑网关的网页提供。
- * 源码遵循 Fufu Public Source Non-Commercial License 1.0，版权归 GitHub JJJJJJJJaz。
+ * 源码遵循 AGPL-3.0-or-later 或商业双许可，版权归 GitHub JJJJJJJJaz。
  */
 public class MainActivity extends Activity {
     private static final String PREFS = "fufu_mobile_prefs";
     private static final String KEY_SERVER = "server_url";
     private static final String REPO_URL = "https://github.com/JJJJJJJJaz/fufu-local-ai";
-    private static final String VERSION = "0.1.1";
+    private static final String VERSION = "0.2.0";
     private static final String KEY_SKIPPED_UPDATE_CODE = "skipped_update_version_code";
     private static final long UPDATE_CHECK_COOLDOWN_MS = 30_000L;
     private static final long UPDATE_LATER_COOLDOWN_MS = 30 * 60_000L;
@@ -368,7 +368,7 @@ public class MainActivity extends Activity {
         changeLp.rightMargin = dp(12);
         box.addView(change, changeLp);
 
-        TextView about = textView("免费公开源代码 · 非商业许可 · © JJJJJJJJaz", 11.5f, Color.parseColor("#8FAACA"), Typeface.NORMAL);
+        TextView about = textView("GNU AGPL v3.0+ · 商业双许可 · © JJJJJJJJaz", 11.5f, Color.parseColor("#8FAACA"), Typeface.NORMAL);
         about.setGravity(Gravity.CENTER);
         about.setClickable(true);
         about.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { new AlertDialog.Builder(MainActivity.this).setTitle(getString(R.string.lic_title)).setMessage(getString(R.string.lic_text)).setPositiveButton("知道了", null).setNeutralButton("官方仓库", new android.content.DialogInterface.OnClickListener() { @Override public void onClick(android.content.DialogInterface d, int w) { openExternal(Uri.parse(REPO_URL)); } }).show(); } });

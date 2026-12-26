@@ -9,7 +9,7 @@
     <string name="server_hint">https://你的芙芙地址.ts.net</string>
     <string name="connect">连接芙芙</string>
     <string name="setup_hint">连接后将显示芙芙的版权与使用声明。\n支持公网 HTTPS 地址或同一局域网内的 http://电脑IP:8787。</string>
-    <string name="footer_license">免费公开源代码 · 非商业许可\n版权归 GitHub 账号 JJJJJJJJaz 所有\n官方仓库 github.com/JJJJJJJJaz/fufu-local-ai</string>
+    <string name="footer_license">GNU AGPL v3.0+ · 商业双许可\n版权归 GitHub 账号 JJJJJJJJaz 所有\n官方仓库 github.com/JJJJJJJJaz/fufu-local-ai</string>
     <string name="toolbar_refresh">刷新</string>
     <string name="toolbar_server">服务器</string>
     <string name="error_title">暂时连不上芙芙</string>
@@ -19,5 +19,5 @@
     <string name="url_invalid">请输入以 http:// 或 https:// 开头的有效地址。</string>
     <string name="connecting">正在连接芙芙…</string>
     <string name="lic_title">关于芙芙 · 手机端</string>
-    <string name="lic_text">芙芙 v0.1.1 · Android WebView 壳\n\n这是 JJJJJJJJaz 的免费公开源代码项目，不是付费商品。付费购买属于未经授权的收费；请保留证据向商家申请退款。\n\n禁止商业开发、销售或盈利；未经作者明确批准不得修改核心源码或重新打包发布。完整条款见随项目 LICENSE 与手机页面首次使用声明。\n\n官方仓库：\nhttps://github.com/JJJJJJJJaz/fufu-local-ai</string>
+    <string name="lic_text">芙芙 v0.2.0 · Android WebView 壳\n\n版权所有 © 2026 JJJJJJJJaz。本项目按 GNU AGPL v3.0 或更高版本开源，同时提供商业双许可。\n\n你可以按 AGPL 使用、研究、修改和分发。分发修改版或通过网络向用户提供修改版交互服务时，必须遵守 AGPL 的对应源代码提供义务（第 13 条），并保留版权与许可声明。\n\nAGPL 允许商业使用；无法履行 AGPL 的闭源集成、专有商业发行等用途，须另行取得作者书面商业许可。\n\n本项目不提供任何担保。完整条款见随项目 LICENSE、COMMERCIAL-LICENSE.md 与网页首次声明。\n\n官方仓库：\nhttps://github.com/JJJJJJJJaz/fufu-local-ai</string>
 </resources>
