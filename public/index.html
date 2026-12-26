@@ -132,7 +132,8 @@
         </div>
         <p class="welcome-kicker"><span></span>PRIVATE · LOCAL · YOURS<span></span></p>
         <h1 id="greeting" class="welcome-title">晚上好，<br><em>今天想聊点什么？</em></h1>
-        <p class="welcome-lead">芙芙住在你的电脑里。问题从手机出发，思考和记录都留在你手里。</p>
+        <p id="welcomeLead" class="welcome-lead">芙芙住在你的电脑里。问题从手机出发，思考和记录都留在你手里。</p>
+        <div id="assistantDeck" class="assistant-deck" role="group" aria-label="选择助手预设" hidden></div>
         <div id="suggestions" class="suggestions">
           <button class="suggestion" type="button" data-prompt="你好，先介绍一下你自己吧。">
             <span class="suggestion-icon icon-clay">
@@ -165,6 +166,7 @@
         </div>
       </section>
       <div id="messages" class="messages" hidden></div>
+      <button id="jumpLatest" class="jump-latest" type="button" hidden>↓ 回到最新</button>
     </main>
 
     <div class="dock">
@@ -182,9 +184,10 @@
           <span id="modelChipName">正在读取模型…</span>
           <svg viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg>
         </button>
+        <button id="assistantChip" class="assistant-chip" type="button" hidden aria-label="当前助手"></button>
         <span id="privacyNote" class="privacy-note">
           <svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.4 2.8 8.4 7 10 4.2-1.6 7-5.6 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg>
-          只在你的电脑上生成
+          <span id="privacyText">仅在本机处理</span>
         </span>
       </div>
       <form id="composerForm" class="composer" autocomplete="off">
@@ -214,6 +217,10 @@
       <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
       开启一段新对话
     </button>
+    <div class="history-tools">
+      <label class="history-search"><span aria-hidden="true">⌕</span><input id="historySearch" type="search" placeholder="搜索对话标题" aria-label="搜索对话标题" autocomplete="off"></label>
+      <button id="historyArchiveToggle" class="history-filter-btn" type="button" aria-pressed="false">已归档</button>
+    </div>
     <div id="historyList" class="history-list"></div>
     <div class="drawer-account">
       <span id="drawerAvatar" class="drawer-avatar" aria-hidden="true">近</span>
@@ -338,7 +345,7 @@
       </div>
       <button id="unpairBtn" class="danger-button" type="button">退出当前账户</button>
     </div>
-<p class="settings-version">芙芙 · 本地 AI 随身版 <span id="settingsVersion">v0.2.0</span></p>
+<p class="settings-version">芙芙 · 本地 AI 随身版 <span id="settingsVersion">v0.3.0</span></p>
   </section>
 
   <!-- 底部弹出层：管理员邀请码 -->
@@ -393,13 +400,13 @@
         <svg viewBox="0 0 64 64"><circle cx="39" cy="22" r="11"/><path d="M7 51 25 25l11 16 7-9 14 19Z"/></svg>
       </span>
       <div class="about-hero-copy">
-<div class="about-name">芙芙 <span id="aboutVersion" class="about-version">v0.2.0</span></div>
+<div class="about-name">芙芙 <span id="aboutVersion" class="about-version">v0.3.0</span></div>
         <p>把电脑上的本地 AI，装进口袋。</p>
       </div>
     </div>
     <p class="about-lead">芙芙是一套私人 AI 的网页聊天入口：手机浏览器只负责显示与输入，账户、设备归属、模型推理、密钥和完整对话记录都留在你自己的电脑上。</p>
     <div class="about-facts">
-<div class="about-fact"><span class="about-fact-label">当前版本</span><strong id="aboutVersionDetail">0.2.0</strong></div>
+<div class="about-fact"><span class="about-fact-label">当前版本</span><strong id="aboutVersionDetail">0.3.0</strong></div>
       <div class="about-fact"><span class="about-fact-label">运行方式</span><strong>电脑本机网关 + Tailscale Funnel</strong></div>
       <div class="about-fact"><span class="about-fact-label">手机端形态</span><strong>浏览器网页 · PWA 安装可选</strong></div>
     </div>

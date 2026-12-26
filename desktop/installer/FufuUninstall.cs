@@ -9,7 +9,7 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("芙芙启动器 卸载程序")]
 [assembly: AssemblyProduct("芙芙启动器")]
 [assembly: AssemblyCompany("JJJJJJJJaz")]
-[assembly: AssemblyVersion("0.2.0.0")]
+[assembly: AssemblyVersion("0.3.0.0")]
 
 namespace FufuUninstall
 {

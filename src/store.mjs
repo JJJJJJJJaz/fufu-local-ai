@@ -141,6 +141,11 @@ export class Store {
       this.db.prepare('UPDATE devices SET account_id = ? WHERE account_id IS NULL').run(defaultAdmin.id);
       this.db.prepare('UPDATE conversations SET account_id = ? WHERE account_id IS NULL').run(defaultAdmin.id);
     }
+    // v0.3 前端会话管理：置顶、归档与助手预设。旧数据库无损补列。
+    const managedConvCols = new Set(this.db.prepare('PRAGMA table_info(conversations)').all().map((c) => c.name));
+    for (const [name, type] of [['pinned_at', 'INTEGER'], ['archived_at', 'INTEGER'], ['assistant_id', "TEXT NOT NULL DEFAULT ''"]]) {
+      if (!managedConvCols.has(name)) this.db.exec(`ALTER TABLE conversations ADD COLUMN ${name} ${type}`);
+    }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS messages (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -417,8 +422,8 @@ export class Store {
   }
 
   // ---------- conversations ----------
-  createConversation({ id, accountId, deviceId = null, title, modelId, now }) {
-    this.db.prepare('INSERT INTO conversations (id, account_id, device_id, title, model_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, accountId, deviceId, title, modelId, now, now);
+  createConversation({ id, accountId, deviceId = null, title, modelId, assistantId = '', now }) {
+    this.db.prepare('INSERT INTO conversations (id, account_id, device_id, title, model_id, assistant_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id, accountId, deviceId, title, modelId, assistantId || '', now, now);
     return this.getConversation(id);
   }
 
@@ -435,6 +440,8 @@ export class Store {
     const params = [];
     if (patch.title !== undefined) { sets.push('title = ?'); params.push(patch.title); }
     if (patch.modelId !== undefined) { sets.push('model_id = ?'); params.push(patch.modelId); }
+    if (patch.pinnedAt !== undefined) { sets.push('pinned_at = ?'); params.push(patch.pinnedAt); }
+    if (patch.archivedAt !== undefined) { sets.push('archived_at = ?'); params.push(patch.archivedAt); }
     if (now !== undefined) { sets.push('updated_at = ?'); params.push(now); }
     if (!sets.length) return;
     params.push(id);
@@ -631,6 +638,9 @@ export function publicConversation(row) {
     deviceId: row.device_id,
     title: row.title,
     modelId: row.model_id,
+    assistantId: row.assistant_id || '',
+    pinnedAt: row.pinned_at || null,
+    archivedAt: row.archived_at || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     messageCount: row.message_count !== undefined ? Number(row.message_count) : undefined,

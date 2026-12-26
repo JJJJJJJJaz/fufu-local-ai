@@ -16,6 +16,7 @@ import {
 import { protectSecret, unprotectSecret, isProtectedSecret } from './src/dpapi.mjs';
 import { readMobileUpdate, syncBundledMobileUpdate, mobileUpdatePaths } from './src/mobile-update.mjs';
 import { createBackup, listBackups, resolveBackupFile, backupBeforeUpgradeIfNeeded, writeVersionMarker } from './src/backup.mjs';
+import { getAssistant, publicAssistants } from './src/assistants.mjs';
 import {
   normalizeUsername, validatePassword, hashPassword, verifyPassword, DEFAULT_ADMIN_INITIAL_PASSWORD,
   generateInviteCode, normalizeInviteCode, formatInviteCode, publicAccount
@@ -475,6 +476,11 @@ export function createGateway(options = {}) {
       });
     }
 
+    if (pathname === '/api/assistants' && method === 'GET') {
+      authSession(req);
+      return sendJson(res, 200, { assistants: publicAssistants() });
+    }
+
     if (pathname === '/api/account/password' && method === 'POST') {
       const session = authSession(req);
       const body = await readJson(req, 8192);
@@ -558,7 +564,7 @@ export function createGateway(options = {}) {
       const now = Date.now();
       const conv = store.createConversation({
         id: randomId('conv', 8), accountId: session.account.id, deviceId: session.device.id,
-        title: cleanText(body.title, 80) || '新对话', modelId: model.id, now
+        title: cleanText(body.title, 80) || '新对话', modelId: model.id, assistantId: getAssistant(String(body.assistantId || ''))?.id || '', now
       });
       return sendJson(res, 200, { conversation: publicConversation(conv) });
     }
@@ -584,6 +590,8 @@ export function createGateway(options = {}) {
           if (!model) throw new HttpError(400, 'model_not_available', '所选模型未在电脑端启用。');
           patch.modelId = model.id;
         }
+        if (typeof body.pinned === 'boolean') patch.pinnedAt = body.pinned ? Date.now() : null;
+        if (typeof body.archived === 'boolean') patch.archivedAt = body.archived ? Date.now() : null;
         store.updateConversation(conv.id, patch, Date.now());
         const updated = store.getConversation(conv.id);
         return sendJson(res, 200, { conversation: publicConversation(updated) });
@@ -642,7 +650,7 @@ export function createGateway(options = {}) {
       const text = body.message.trim();
       if (text.length > 100_000) throw new HttpError(413, 'message_too_long', '单条消息过长，请精简后再发送。');
       if (!conv) {
-        conv = store.createConversation({ id: randomId('conv', 8), accountId: account.id, deviceId: device.id, title: deriveTitle(text), modelId: model.id, now });
+        conv = store.createConversation({ id: randomId('conv', 8), accountId: account.id, deviceId: device.id, title: deriveTitle(text), modelId: model.id, assistantId: getAssistant(String(body.assistantId || ''))?.id || '', now });
       }
       userMsgId = store.addMessage({ conversationId: conv.id, role: 'user', content: text, reasoning: '', modelId: model.id, now });
       const patch = { modelId: model.id };
@@ -681,7 +689,9 @@ export function createGateway(options = {}) {
     const mainTimeoutMs = Math.min(3_600_000, Math.max(1000, Number(env.QWEN_TIMEOUT_MS) || Number(model.timeoutMs) || 300_000));
     // 真实 Qwen 在 8GB 显存机器上整理约 4.3 万 prompt tokens 已需约 123 秒；默认给 6 分钟，避免长对话摘要被过早中止。
     const summaryTimeoutMs = Math.min(1_800_000, Math.max(5000, Number(env.JINSHAN_COMPRESS_TIMEOUT_MS) || 360_000));
-    let outboundMessages = buildOutboundMessages(conv.summary || '', activeRows);
+    const assistant = getAssistant(conv.assistant_id || '');
+    const withAssistant = (messages) => assistant ? [{ role: 'system', content: assistant.prompt }, ...messages] : messages;
+    let outboundMessages = withAssistant(buildOutboundMessages(conv.summary || '', activeRows));
     let compressionStarted = false;
     let compressionSucceeded = false;
     let fallbackUsed = false;
@@ -721,7 +731,7 @@ export function createGateway(options = {}) {
             });
             conv = store.getConversation(conv.id);
             activeRows = validMemoryRows(store.getMessagesAfter(conv.id, conv.summary_until_id || 0));
-            outboundMessages = buildOutboundMessages(conv.summary || '', activeRows);
+            outboundMessages = withAssistant(buildOutboundMessages(conv.summary || '', activeRows));
             compressionSucceeded = true;
             compressedMessages = split.compressedRows.length;
             summaryTokens = newTokens;
@@ -750,7 +760,7 @@ export function createGateway(options = {}) {
               const fallback = fallbackTrimMessages({
                 summary: conv.summary || '', priorRows, currentUser: userMessage, model, contextWindow
               });
-              outboundMessages = fallback.messages;
+              outboundMessages = withAssistant(fallback.messages);
               sse({ type: 'compression', phase: 'failed', message: `自动整理较早对话失败（${reason}），本次已回退为仅保留最近对话继续回答。`, droppedMessages: fallback.droppedMessages });
               store.addEvent({
                 ts: Date.now(), deviceId: device.id, conversationId: conv.id, type: 'context.compression_failed', level: 'warn',

@@ -10,7 +10,7 @@ const LS = {
   hidden: 'jinshan.hidden.v1',
   settings: 'jinshan.settings.v1'
 };
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 
 const state = {
   token: localStorage.getItem(LS.token) || '',
@@ -36,6 +36,10 @@ const state = {
   inviteLoading: false,
   managedAccounts: [],
   managedAccountsLoading: false,
+  assistants: [],
+  activeAssistantId: null,
+  historyQuery: '',
+  historyArchived: false,
   nearBottom: true,
   booted: false
 };
@@ -44,9 +48,9 @@ const els = {};
 for (const id of [
   'bootScreen', 'authView', 'authTitle', 'authLead', 'authTabLogin', 'authTabRegister', 'authForm', 'authUsername', 'authPassword', 'authPasswordConfirm', 'authInvite', 'authRegisterFields', 'authDeviceName', 'authError', 'authSubmit',
   'offlineView', 'offlineRetry', 'offlineUnpair',
-  'appShell', 'serverName', 'statusPill', 'statusText', 'menuBtn', 'newBtn', 'chat', 'welcome', 'greeting', 'suggestions', 'messages',
-  'statsStrip', 'statCtx', 'statCache', 'statTotal', 'modelChip', 'modelChipName', 'privacyNote', 'composerForm', 'input', 'sendBtn',
-  'drawerOverlay', 'drawer', 'drawerClose', 'drawerNewBtn', 'historyList', 'drawerAvatar', 'drawerUsername', 'drawerAccountMeta', 'drawerInviteBtn', 'manageAccountsBtn',
+  'appShell', 'serverName', 'statusPill', 'statusText', 'menuBtn', 'newBtn', 'chat', 'welcome', 'greeting', 'welcomeLead', 'assistantDeck', 'assistantChip', 'jumpLatest', 'suggestions', 'messages',
+  'statsStrip', 'statCtx', 'statCache', 'statTotal', 'modelChip', 'modelChipName', 'privacyNote', 'privacyText', 'composerForm', 'input', 'sendBtn',
+  'drawerOverlay', 'drawer', 'drawerClose', 'drawerNewBtn', 'historySearch', 'historyArchiveToggle', 'historyList', 'drawerAvatar', 'drawerUsername', 'drawerAccountMeta', 'drawerInviteBtn', 'manageAccountsBtn',
   'sheetOverlay', 'statsSheet', 'modelSheet', 'modelList', 'settingsSheet', 'themePicker', 'inviteSheet', 'inviteTtl', 'inviteCreateBtn', 'inviteLatest', 'inviteList', 'accountsSheet', 'accountsList',
   'ctxRing', 'ctxPercent', 'ctxUsed', 'ctxLimit', 'ctxBarFill', 'ctxHint', 'sTotal', 'sPrompt', 'sCompletion', 'sCache', 'sCacheNote', 'sTtft', 'sSpeed', 'statsSource',
   'settingsAccount', 'settingsRole', 'settingsDevice', 'settingsServer', 'settingsModels', 'settingsStatus', 'refreshModelsBtn', 'clearCacheBtn', 'unpairBtn', 'settingsVersion',
@@ -63,8 +67,24 @@ const ICON = {
   chevron: '<svg class="reasoning-caret" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>',
   mountain: '<svg viewBox="0 0 48 48"><circle cx="29" cy="16" r="7.5"/><path d="M5 38 18 20l8 11 6-7 11 14Z"/></svg>',
   local: '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="11" rx="2"/><path d="M8 20h8m-4-4v4"/></svg>',
-  cloud: '<svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 0 0 .7-7.9A6 6 0 0 0 6.2 9.4 4.4 4.4 0 0 0 7 18Z"/></svg>'
+  cloud: '<svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 0 0 .7-7.9A6 6 0 0 0 6.2 9.4 4.4 4.4 0 0 0 7 18Z"/></svg>',
+  pin: '<svg viewBox="0 0 24 24"><path d="m9 3 6 6m-3-1 4-4 1 1-3 5 4 5-6-1-5 8 2-8-4-4 5-3Z"/></svg>',
+  rename: '<svg viewBox="0 0 24 24"><path d="m4 20 4-1 10-10-3-4L5 16l-1 4Zm10-15 3 4"/></svg>',
+  archive: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10h14V9M9 13h6"/></svg>',
+  restore: '<svg viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2 6M4 5v6h6"/></svg>'
 };
+const DEFAULT_WELCOME_LEAD = els.welcomeLead?.textContent || '';
+const DEFAULT_GREETING = els.greeting?.innerHTML || '';
+const DEFAULT_SUGGESTIONS = els.suggestions?.innerHTML || '';
+let assistantsLoading = false;
+async function ensureAssistants() {
+  if (assistantsLoading || state.assistants.length || !state.token) return;
+  assistantsLoading = true;
+  try { const res = await api('/api/assistants'); state.assistants = Array.isArray(res?.assistants) ? res.assistants : []; }
+  catch { state.assistants = []; }
+  finally { assistantsLoading = false; }
+  if (state.assistants.length && state.booted) { renderChrome(); renderHistory(); }
+}
 
 function readJSON(raw, fallback) {
   try { const v = JSON.parse(raw); return v ?? fallback; } catch { return fallback; }
@@ -165,6 +185,7 @@ function clearAuthAndCache(clearHidden = true) {
   state.selectedModelId = null;
   state.conversations = [];
   state.activeId = null;
+  state.activeAssistantId = null;
   state.isStreaming = false;
   state.abortCtrl = null;
   state.invitations = [];
@@ -305,7 +326,28 @@ function authLost() {
 }
 
 // ============================ 顶栏 / 模型 / 统计渲染 ============================
+function selectedAssistant() {
+  const conv = getActive();
+  const id = conv ? conv.assistantId : state.activeAssistantId;
+  return state.assistants.find((a) => a.id === id) || null;
+}
+function assistantDeckHtml(selectedId) {
+  const free = `<button class="assistant-card free ${!selectedId ? 'active' : ''}" type="button" data-assistant="" aria-pressed="${!selectedId}"><span class="assistant-emoji">💬</span><span><strong>自由聊天</strong><small>不附加预设，直接开始</small></span></button>`;
+  return free + state.assistants.map((a) => `<button class="assistant-card accent-${escapeHtml(a.accent || 'aqua')} ${selectedId === a.id ? 'active' : ''}" type="button" data-assistant="${escapeHtml(a.id)}" aria-pressed="${selectedId === a.id}"><span class="assistant-emoji">${escapeHtml(a.emoji)}</span><span><strong>${escapeHtml(a.name)}</strong><small>${escapeHtml(a.tagline)}</small></span></button>`).join('');
+}
+function renderAssistantDeck(assistant) {
+  if (!els.assistantDeck) return;
+  els.assistantDeck.hidden = !state.assistants.length;
+  els.assistantDeck.innerHTML = state.assistants.length ? assistantDeckHtml(assistant?.id || '') : '';
+  if (assistant) {
+    els.suggestions.innerHTML = assistant.suggestions.map((text) => `<button class="suggestion assistant-suggestion" type="button" data-prompt="${escapeHtml(text)}"><span class="suggestion-icon">${escapeHtml(assistant.emoji)}</span><span class="suggestion-copy"><strong>${escapeHtml(text)}</strong><small>点击填入输入框，可继续修改</small></span><svg class="suggestion-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></button>`).join('');
+  } else {
+    els.suggestions.innerHTML = DEFAULT_SUGGESTIONS;
+  }
+  els.suggestions.dataset.assistant = assistant ? assistant.id : '';
+}
 function renderChrome() {
+  if (!state.assistants.length) { ensureAssistants(); }
   els.serverName.textContent = state.server?.name || '芙芙主机';
   els.settingsServer.textContent = state.server?.name || '—';
   if (els.settingsAccount) els.settingsAccount.textContent = state.account?.username || '—';
@@ -313,7 +355,16 @@ function renderChrome() {
   els.settingsDevice.textContent = state.device?.name || '—';
   els.settingsModels.textContent = state.models.length ? `${state.models.length} 个` : '未启用';
   els.settingsVersion.textContent = 'v' + (state.server?.version || VERSION);
-  els.greeting.innerHTML = `${greetText()}，<br><em>今天想聊点什么？</em>`;
+  const assistant = selectedAssistant();
+  els.greeting.innerHTML = assistant ? `${escapeHtml(assistant.emoji)} ${escapeHtml(assistant.name)}<br><em>${escapeHtml(assistant.tagline)}</em>` : `${greetText()}，<br><em>今天想聊点什么？</em>`;
+  els.welcomeLead.textContent = assistant ? assistant.opening : DEFAULT_WELCOME_LEAD;
+  els.input.placeholder = assistant ? `给${assistant.name}发消息…` : '给芙芙发消息…';
+  if (els.assistantChip) {
+    els.assistantChip.hidden = !assistant || !!getActive();
+    els.assistantChip.innerHTML = assistant ? `${escapeHtml(assistant.emoji)} ${escapeHtml(assistant.name)}` : '';
+    els.assistantChip.title = '当前助手仅在新对话中生效，点击可重新选择';
+  }
+  renderAssistantDeck(assistant);
   if (els.drawerUsername) {
     els.drawerUsername.textContent = state.account?.username || '—';
     els.drawerAccountMeta.textContent = `${state.account?.isAdmin ? '管理员' : '普通账户'} · ${state.device?.name || '当前设备'}`;
@@ -334,6 +385,12 @@ function renderModelChip() {
   els.modelChipName.textContent = model.name;
   els.modelChip.title = `${model.name} · 上下文 ${fmtNum(model.contextWindow)} tokens`;
   els.modelChip.dataset.state = 'ready';
+  if (els.privacyText) {
+    const local = model.kind === 'local';
+    els.privacyNote.classList.toggle('third-party', !local);
+    els.privacyText.textContent = local ? '仅在本机处理' : '消息将发送至第三方';
+    els.privacyNote.title = local ? '本轮由这台电脑上的模型服务处理' : '本轮内容会发送到你所选择的第三方模型 API';
+  }
 }
 function usageMessages(conv) { return (conv?.messages || []).filter((m) => m.role === 'assistant' && m.usage); }
 function computeStats(conv) {
@@ -480,6 +537,7 @@ function renderMessages({ keepScroll = false } = {}) {
     els.messages.hidden = true;
     els.messages.innerHTML = '';
     renderStats();
+    updateJumpButton();
     return;
   }
   if (!conv.messages || conv.messages.length === 0) {
@@ -493,6 +551,7 @@ function renderMessages({ keepScroll = false } = {}) {
       els.messages.innerHTML = '';
     }
     renderStats();
+    updateJumpButton();
     return;
   }
   els.welcome.hidden = true;
@@ -501,6 +560,7 @@ function renderMessages({ keepScroll = false } = {}) {
   els.messages.innerHTML = memoryBannerHtml(conv) + conv.messages.map((m, i) => messageHtml(m, i)).join('');
   if (!keepScroll || atBottom) scrollToBottom(false);
   renderStats();
+  updateJumpButton();
 }
 function memoryBannerHtml(conv) {
   const mem = conv?.memory;
@@ -525,25 +585,54 @@ function scrollToBottom(force = false) {
   state.nearBottom = true;
   const c = els.chat;
   c.scrollTop = c.scrollHeight;
+  updateJumpButton();
+}
+function convHasMessages(conv) { return !!conv && Array.isArray(conv.messages) && conv.messages.length > 0; }
+function updateJumpButton() {
+  if (!els.jumpLatest) return;
+  const visible = convHasMessages(getActive()) && !els.messages.hidden;
+  els.jumpLatest.hidden = !visible || state.nearBottom || state.isStreaming;
 }
 
 // ============================ 历史对话抽屉 ============================
 function renderHistory() {
-  const list = [...state.conversations].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  if (els.historySearch && els.historySearch.value !== state.historyQuery) els.historySearch.value = state.historyQuery;
+  if (els.historyArchiveToggle) {
+    els.historyArchiveToggle.classList.toggle('active', state.historyArchived);
+    els.historyArchiveToggle.setAttribute('aria-pressed', String(state.historyArchived));
+    els.historyArchiveToggle.textContent = state.historyArchived ? '返回对话' : '已归档';
+  }
+  const q = state.historyQuery.trim().toLowerCase();
+  const all = [...state.conversations].sort((a, b) => {
+    const ap = a.pinnedAt ? 1 : 0; const bp = b.pinnedAt ? 1 : 0;
+    if (ap !== bp) return bp - ap;
+    if (a.pinnedAt && b.pinnedAt && a.pinnedAt !== b.pinnedAt) return b.pinnedAt - a.pinnedAt;
+    return (b.updatedAt || 0) - (a.updatedAt || 0);
+  });
+  const countArchived = all.filter((c) => c.archivedAt).length;
+  const list = all.filter((c) => !!c.archivedAt === state.historyArchived && (!q || String(c.title || '新对话').toLowerCase().includes(q)));
   if (!list.length) {
-    els.historyList.innerHTML = '<div class="history-empty"><strong>还没有对话</strong>点上方按钮，或直接在首页提出第一个问题。</div>';
+    els.historyList.innerHTML = state.historyArchived
+      ? `<div class="history-empty"><strong>${q ? '归档里没有匹配的对话' : '还没有已归档对话'}</strong>${q ? '换个关键词试试。' : '不再常用的对话可以归档，之后仍可随时恢复。'}</div>`
+      : `<div class="history-empty"><strong>${q ? '没有找到匹配的对话' : '还没有对话'}</strong>${q ? '可以搜索已归档对话或换个关键词。' : '点上方按钮，或直接在首页提出第一个问题。'}</div>`;
     return;
   }
   els.historyList.innerHTML = list.map((conv) => {
     const count = conv.messages?.length ?? conv.messageCount ?? 0;
     const mdl = state.models.find((m) => m.id === conv.modelId)?.name;
+    const assistant = state.assistants.find((a) => a.id === conv.assistantId);
     const active = conv.id === state.activeId ? ' active' : '';
-    return `<div class="history-item${active}" data-id="${escapeHtml(conv.id)}">
+    return `<div class="history-item${active}${conv.pinnedAt ? ' pinned' : ''}" data-id="${escapeHtml(conv.id)}">
       <button class="history-main" type="button" data-history-open="${escapeHtml(conv.id)}">
-        <span class="history-title">${escapeHtml(conv.title || '新对话')}</span>
+        <span class="history-title">${conv.pinnedAt ? '<span class="pin-mark" aria-label="已置顶">📌</span>' : ''}${assistant ? `<span class="assistant-mark" title="${escapeHtml(assistant.name)}">${escapeHtml(assistant.emoji)}</span>` : ''}${escapeHtml(conv.title || '新对话')}</span>
         <span class="history-meta"><span>${fmtAgo(conv.updatedAt)}</span><span class="h-dot"></span><span>${count} 条</span>${mdl ? `<span class="h-dot"></span><span class="h-model">${escapeHtml(mdl)}</span>` : ''}</span>
       </button>
-      <button class="history-delete" type="button" data-history-delete="${escapeHtml(conv.id)}" aria-label="从手机列表移除这段对话">${ICON.trash}</button>
+      <div class="history-actions">
+        ${state.historyArchived
+          ? `<button class="history-action" type="button" data-history-archive="${escapeHtml(conv.id)}" aria-label="恢复对话" title="恢复">${ICON.restore}</button>`
+          : `<button class="history-action ${conv.pinnedAt ? 'on' : ''}" type="button" data-history-pin="${escapeHtml(conv.id)}" aria-label="${conv.pinnedAt ? '取消置顶' : '置顶对话'}" title="${conv.pinnedAt ? '取消置顶' : '置顶'}">${ICON.pin}</button><button class="history-action" type="button" data-history-rename="${escapeHtml(conv.id)}" aria-label="重命名对话" title="重命名">${ICON.rename}</button><button class="history-action" type="button" data-history-archive="${escapeHtml(conv.id)}" aria-label="归档对话" title="归档">${ICON.archive}</button>`}
+        <button class="history-delete" type="button" data-history-delete="${escapeHtml(conv.id)}" aria-label="从手机列表移除这段对话">${ICON.trash}</button>
+      </div>
     </div>`;
   }).join('');
 }
@@ -553,6 +642,38 @@ function openDrawer() {
   els.drawer.classList.add('open');
   els.drawer.setAttribute('aria-hidden', 'false');
   els.drawerOverlay.hidden = false;
+}
+async function patchConversation(id, patch, { success = '', startFresh = false } = {}) {
+  const conv = state.conversations.find((c) => c.id === id);
+  if (!conv) return;
+  if (state.isStreaming && state.streamingConvId === id) { showToast('正在生成回答，请完成或停止后再管理这段对话'); return; }
+  const previous = { title: conv.title, pinnedAt: conv.pinnedAt || null, archivedAt: conv.archivedAt || null };
+  if (patch.title !== undefined) conv.title = patch.title;
+  if (patch.pinned !== undefined) conv.pinnedAt = patch.pinned ? Date.now() : null;
+  if (patch.archived !== undefined) conv.archivedAt = patch.archived ? Date.now() : null;
+  if (!conv.id.startsWith('local_')) {
+    try { await api(`/api/conversations/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch }); }
+    catch (err) {
+      Object.assign(conv, previous);
+      if (['auth_failed', 'auth_required'].includes(err?.code)) { authLost(); return; }
+      showToast(err?.message || '同步对话设置失败，已恢复原状态'); renderHistory(); return;
+    }
+  }
+  if (startFresh || patch.archived === true) {
+    if (state.activeId === id) {
+      state.activeId = null; state.activeAssistantId = null; state.selectedModelId = defaultModelId(); state.nearBottom = true;
+      renderMessages(); closeDrawer(); closeSheet();
+    }
+  }
+  saveCache(); renderAll(); if (success) showToast(success);
+}
+function renameConversation(conv) {
+  const value = window.prompt('重命名对话（最多 80 个字符）', conv.title || '新对话');
+  if (value === null) return;
+  const title = value.trim().slice(0, 80);
+  if (!title) { showToast('对话标题不能为空'); return; }
+  if (title === conv.title) return;
+  patchConversation(conv.id, { title }, { success: '对话已重命名' });
 }
 function closeDrawer() {
   els.drawer.classList.remove('open');
@@ -1002,7 +1123,7 @@ async function sendCurrent() {
   const now = Date.now();
   if (!conv) {
     const tempId = `local_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-    conv = { id: tempId, title: deriveTitle(text), modelId: model.id, createdAt: now, updatedAt: now, messages: [] };
+    conv = { id: tempId, title: deriveTitle(text), modelId: model.id, assistantId: state.activeAssistantId || '', createdAt: now, updatedAt: now, messages: [] };
     state.conversations.unshift(conv);
     state.activeId = tempId;
   }
@@ -1014,7 +1135,7 @@ async function sendCurrent() {
   els.input.value = '';
   autoResize();
   state.nearBottom = true;
-  await streamAssistant(conv, assistant, { conversationId: conv.id.startsWith('local_') ? undefined : conv.id, message: text, modelId: model.id });
+  await streamAssistant(conv, assistant, { conversationId: conv.id.startsWith('local_') ? undefined : conv.id, message: text, modelId: model.id, assistantId: conv.assistantId || undefined });
 }
 function stopGeneration() {
   if (!state.isStreaming || !state.abortCtrl) return;
@@ -1034,7 +1155,7 @@ async function retryAssistant(index) {
   const assistant = { role: 'assistant', content: '', reasoning: '', pending: true, modelId: model.id, createdAt: Date.now() };
   conv.messages.push(assistant);
   const isLocal = conv.id.startsWith('local_');
-  const payload = isLocal ? { message: prev.content, modelId: model.id } : { conversationId: conv.id, regenerate: true, modelId: model.id };
+  const payload = isLocal ? { message: prev.content, modelId: model.id, assistantId: conv.assistantId || undefined } : { conversationId: conv.id, regenerate: true, modelId: model.id };
   await streamAssistant(conv, assistant, payload);
 }
 
@@ -1380,6 +1501,21 @@ function bindEvents() {
     if (state.isStreaming) { showToast('正在生成回答，请稍等片刻'); return; }
     fillInput(btn.dataset.prompt || '');
   });
+  els.assistantDeck?.addEventListener('click', (e) => {
+    const card = e.target.closest('[data-assistant]');
+    if (!card) return;
+    if (state.isStreaming) { showToast('正在生成回答，请稍后切换助手'); return; }
+    state.activeAssistantId = card.dataset.assistant || null;
+    renderChrome(); updateSendState(); saveCache();
+    els.input.focus();
+  });
+  els.assistantChip?.addEventListener('click', () => {
+    if (state.isStreaming) { showToast('正在生成回答，请稍后切换助手'); return; }
+    state.activeAssistantId = null; renderChrome(); els.input.focus();
+  });
+  els.jumpLatest?.addEventListener('click', () => { state.nearBottom = true; scrollToBottom(true); updateJumpButton(); });
+  els.historySearch?.addEventListener('input', () => { state.historyQuery = els.historySearch.value; renderHistory(); });
+  els.historyArchiveToggle?.addEventListener('click', () => { state.historyArchived = !state.historyArchived; state.historyQuery = ''; renderHistory(); });
   els.input.addEventListener('input', () => { autoResize(); updateSendState(); });
   els.input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
@@ -1395,9 +1531,16 @@ function bindEvents() {
   els.chat.addEventListener('scroll', () => {
     const c = els.chat;
     state.nearBottom = c.scrollHeight - c.scrollTop - c.clientHeight < 110;
+    updateJumpButton();
   }, { passive: true });
 
   els.historyList.addEventListener('click', (e) => {
+    const pin = e.target.closest('[data-history-pin]');
+    if (pin) { e.stopPropagation(); const c = state.conversations.find((x) => x.id === pin.dataset.historyPin); if (c) patchConversation(c.id, { pinned: !c.pinnedAt }, { success: c.pinnedAt ? '已取消置顶' : '已置顶' }); return; }
+    const rename = e.target.closest('[data-history-rename]');
+    if (rename) { e.stopPropagation(); const c = state.conversations.find((x) => x.id === rename.dataset.historyRename); if (c) renameConversation(c); return; }
+    const archive = e.target.closest('[data-history-archive]');
+    if (archive) { e.stopPropagation(); const c = state.conversations.find((x) => x.id === archive.dataset.historyArchive); if (c) patchConversation(c.id, { archived: !c.archivedAt }, { success: c.archivedAt ? '对话已恢复到列表' : '对话已归档，可在“已归档”里找回' }); return; }
     const del = e.target.closest('[data-history-delete]');
     if (del) { e.stopPropagation(); hideConversationLocally(del.dataset.historyDelete); return; }
     const open = e.target.closest('[data-history-open]');
@@ -1521,6 +1664,7 @@ async function boot() {
     const me = await api('/api/me');
     state.health = 'ready';
     applyMe(me);
+    try { const ap = await api('/api/assistants'); state.assistants = Array.isArray(ap.assistants) ? ap.assistants : []; } catch { state.assistants = []; }
     updateConnFromModels();
     renderAll();
     showApp();

@@ -37,6 +37,7 @@ jobs:
           node tests/mobile-update.test.mjs
           node tests/backup.test.mjs
           node tests/lan.test.mjs
+          node tests/frontend-upgrade.test.mjs
 
   windows-dpapi-and-model-supervisor:
     name: Windows DPAPI / local model supervisor
@@ -75,6 +76,8 @@ jobs:
         run: node tests/browser-check.mjs
       - name: Fresh-instance onboarding with real password change and model test
         run: node tests/onboarding-browser.mjs
+      - name: Assistant presets, conversation management and privacy labels
+        run: node tests/frontend-upgrade-browser.mjs
       - name: Upload synthetic screenshots on failure or success
         if: always()
         uses: actions/upload-artifact@v4
