@@ -28,7 +28,7 @@ Windows/网关/前端 **0.11.2**；Android 保持 0.3.4/code8。修复 v0.11.0/0
 
 ## 验证
 
-- `tests/generation-durability.test.mjs` 2项通过：增量块、心跳、单飞409、快照接口、有限停机、终态正文/chunks清除与 schema2；空 interrupted 不产生空助手消息、NULL messageId interrupted/failed 可清理、running不裁剪。
+- `tests/generation-durability.test.mjs` 3项通过：增量块、心跳、单飞409、快照接口、有限停机、终态正文/chunks清除与 schema2；空 interrupted 不产生空助手消息、NULL messageId interrupted/failed 可清理、running不裁剪；`FUFU_SHUTDOWN_GRACE_MS=0` 实测约0.6秒内取消并保存部分aborted，不会回退25秒。
 - 真实 Chrome 主回归44项通过，无脚本/CSP错误。
 - 未新增专门模拟“运行中→断线→回前台”的浏览器端到端故障脚本；前端函数接入已由语法/主回归覆盖，这一点不冒充专项E2E。独立owner lease看门狗、后台压缩预整理、显式HTTP超时、类型检查/SBOM/长稳压测仍未做。
 
