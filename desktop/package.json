@@ -1,7 +1,7 @@
 {
   "name": "fufu-launcher",
   "productName": "芙芙启动器",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "芙芙桌面启动器：本地 AI 网关托盘程序",
   "main": "main.cjs",
   "private": true,

@@ -371,6 +371,15 @@
         </div>
       </div>
     </div>
+    <div class="settings-group" id="appUpdateGroup">
+      <h3>手机应用更新</h3>
+      <p class="settings-note">检查电脑端为芙芙手机 App 准备的新版安装包。发现更新后由 Android 系统确认安装；只更新手机壳，不会删除聊天记录或账户。</p>
+      <p class="settings-note" id="nativeAppVersion">正在读取手机壳版本…</p>
+      <div class="settings-actions">
+        <button id="checkUpdateBtn" class="secondary-button" type="button">检查更新</button>
+      </div>
+      <p class="settings-note" id="updateCheckHint" role="status" aria-live="polite"></p>
+    </div>
     <div class="settings-group">
       <h3>本机缓存</h3>
       <p class="settings-note">历史对话的权威副本保存在电脑里，手机只保留最近查看的缓存。清除缓存不会删除电脑端日志。</p>
@@ -380,7 +389,7 @@
       </div>
       <button id="unpairBtn" class="danger-button" type="button">退出当前账户</button>
     </div>
-<p class="settings-version">芙芙 · 本地 AI 随身版 <span id="settingsVersion">v0.8.0</span></p>
+<p class="settings-version">芙芙 · 本地 AI 随身版 <span id="settingsVersion">v0.8.1</span></p>
   </section>
 
   <!-- 底部弹出层：管理员邀请码 -->
@@ -435,13 +444,13 @@
         <svg viewBox="0 0 64 64"><circle cx="39" cy="22" r="11"/><path d="M7 51 25 25l11 16 7-9 14 19Z"/></svg>
       </span>
       <div class="about-hero-copy">
-<div class="about-name">芙芙 <span id="aboutVersion" class="about-version">v0.8.0</span></div>
+<div class="about-name">芙芙 <span id="aboutVersion" class="about-version">v0.8.1</span></div>
         <p>把电脑上的本地 AI，装进口袋。</p>
       </div>
     </div>
     <p class="about-lead">芙芙是一套私人 AI 的网页聊天入口：手机浏览器只负责显示与输入，账户、设备归属、模型推理、密钥和完整对话记录都留在你自己的电脑上。</p>
     <div class="about-facts">
-<div class="about-fact"><span class="about-fact-label">当前版本</span><strong id="aboutVersionDetail">0.8.0</strong></div>
+<div class="about-fact"><span class="about-fact-label">当前版本</span><strong id="aboutVersionDetail">0.8.1</strong></div>
       <div class="about-fact"><span class="about-fact-label">运行方式</span><strong>电脑本机网关 + Tailscale Funnel</strong></div>
       <div class="about-fact"><span class="about-fact-label">手机端形态</span><strong>浏览器网页 · PWA 安装可选</strong></div>
     </div>

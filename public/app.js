@@ -11,7 +11,7 @@ const LS = {
   hidden: 'jinshan.hidden.v1',
   settings: 'jinshan.settings.v1'
 };
-const VERSION = '0.8.0';
+const VERSION = '0.8.1';
 
 const state = {
   token: localStorage.getItem(LS.token) || '',
@@ -549,7 +549,9 @@ function assistantCardBody(msg, index, open = false) {
   } else if (live && msg.reasoning) {
     parts.push('<div class="answer"><span class="typing-dots" aria-label="正在组织回答"><i></i><i></i><i></i></span></div>');
   }
-  if (msg.errorMessage) {
+  if (msg.errorMessage && msg.errorCode === 'stream_background') {
+    parts.push(`<div class="aborted-note">◌ ${escapeHtml(msg.errorMessage)}</div>`);
+  } else if (msg.errorMessage) {
     parts.push(`<div class="error-box ${msg.content || msg.reasoning ? 'partial' : ''}">${ICON.alert}<div><strong>没能完成这次回答</strong><span>${escapeHtml(msg.errorMessage)}</span></div></div>`);
   }
   if (msg.aborted && !msg.pending) parts.push('<div class="aborted-note">■ 已停止生成</div>');
@@ -564,7 +566,7 @@ function assistantCardBody(msg, index, open = false) {
     }
     if (msg.elapsedMs !== null && msg.elapsedMs !== undefined) meta.push(`<span class="meta-pill">${(msg.elapsedMs / 1000).toFixed(1)} s</span>`);
     if (msg.content) meta.push(`<button class="msg-action" type="button" data-action="copy">${ICON.copy}复制</button>`);
-    if (isLastAssistant && !msg.pending && conv) {
+    if (isLastAssistant && !msg.pending && conv && msg.errorCode !== 'stream_background') {
       const label = msg.errorMessage ? '重试' : '重新生成';
       meta.push(`<button class="msg-action retry" type="button" data-action="retry">${ICON.retry}${label}</button>`);
     }
@@ -577,9 +579,9 @@ function messageHtml(msg, index) {
     return `<div class="msg user" data-msg-index="${index}"><div class="bubble-user">${escapeHtml(msg.content)}</div></div>`;
   }
   const cls = ['msg', 'assistant'];
-  if (msg.errorMessage) cls.push('error-state');
+  if (msg.errorMessage && msg.errorCode !== 'stream_background') cls.push('error-state');
   else if (msg.aborted) cls.push('partial-state');
-  if (msg.errorMessage && !(msg.content || msg.reasoning)) cls.push('retry-inline');
+  if (msg.errorMessage && msg.errorCode !== 'stream_background' && !(msg.content || msg.reasoning)) cls.push('retry-inline');
   return `<div class="${cls.join(' ')}" data-msg-index="${index}"><div class="assistant-avatar" aria-hidden="true">${ICON.mountain}</div><div class="assistant-card">${assistantCardBody(msg, index, false)}</div></div>`;
 }
 function renderMessages({ keepScroll = false } = {}) {
@@ -1046,12 +1048,13 @@ async function streamAssistant(conv, assistant, payload) {
   saveCache();
   const ctrl = state.abortCtrl;
   let networkFailure = false;
+  let startedResponse = false;
   try {
     let res;
     try {
       res = await fetch('/api/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}`, 'X-Fufu-Background': '1' },
         body: JSON.stringify(payload), signal: ctrl.signal
       });
     } catch (err) {
@@ -1068,6 +1071,7 @@ async function streamAssistant(conv, assistant, payload) {
     }
     state.health = 'ready';
     updateConnFromModels();
+    startedResponse = true;
     const ctype = (res.headers.get('content-type') || '').toLowerCase();
     if (!res.body) throw new Error('电脑端没有返回内容。');
     const reader = res.body.getReader();
@@ -1121,6 +1125,14 @@ async function streamAssistant(conv, assistant, payload) {
       assistant.pending = false;
       assistant.aborted = true;
       assistant.finishReason = 'aborted';
+    } else if (startedResponse && !ctrl.signal.aborted && conv.id && !conv.id.startsWith('local_')) {
+      // 电脑端采用后台续写：HTTP/SSE 可能因手机切后台、锁屏或网络切换而中断，但生成任务仍继续并最终落库。
+      // 不把这种情况标成回答失败或可重试，回前台后轮询同步最终助手消息即可。
+      assistant.pending = false;
+      assistant.aborted = false;
+      assistant.finishReason = null;
+      assistant.errorCode = 'stream_background';
+      assistant.errorMessage = '手机连接暂时中断，回答仍在电脑上继续生成；回到前台会自动同步完整内容。';
     } else if (err?.status === 401 || ['auth_failed', 'auth_required', 'device_auth_failed', 'device_auth_required'].includes(err?.code)) {
       assistant.pending = false;
       state.isStreaming = false; state.abortCtrl = null; state.streamingConvId = null;
@@ -1144,7 +1156,7 @@ async function streamAssistant(conv, assistant, payload) {
   } finally {
     if (assistant._raf) { cancelAnimationFrame(assistant._raf); assistant._raf = null; }
     if (assistant.pending) { assistant.pending = false; if (!assistant.errorMessage) { assistant.aborted = true; assistant.finishReason = 'aborted'; } }
-    if (!assistant.errorMessage && assistant.aborted) assistant.errorMessage = null;
+    if ((!assistant.errorMessage || assistant.errorCode === 'stream_background') && assistant.aborted) assistant.errorMessage = null;
     conv.updatedAt = Date.now();
     if (conv.id.startsWith('local_') && assistant.errorMessage) {
       // 从未到达服务器的临时对话：保留为本地失败气泡，重试时走首次发送
@@ -1156,8 +1168,21 @@ async function streamAssistant(conv, assistant, payload) {
     renderAll();
     if (state.activeId === conv.id) { state.nearBottom = true; scrollToBottom(true); }
     saveCache();
+    if (assistant.errorCode === 'stream_background' && conv.id === state.activeId) setTimeout(() => { resumeBackgroundGeneration(); }, 800);
     if (wasAborted && conv.id && !conv.id.startsWith('local_')) {
-      setTimeout(() => { if (!state.isStreaming) syncConversation(conv.id); }, 380);
+      setTimeout(async () => {
+        for (let attempt = 0; attempt < 24; attempt++) {
+          if (state.isStreaming || !state.token) return;
+          try {
+            const status = await api(`/api/conversations/${encodeURIComponent(conv.id)}`);
+            if (status.activeGeneration) { await new Promise((resolve) => setTimeout(resolve, 150)); continue; }
+          } catch { await new Promise((resolve) => setTimeout(resolve, 180)); continue; }
+          const merged = await syncConversation(conv.id);
+          const tail = merged?.messages?.[merged.messages.length - 1];
+          if (tail && tail.role === 'assistant' && !tail.pending) return;
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+      }, 200);
     }
   }
 }
@@ -1189,9 +1214,45 @@ async function sendCurrent() {
   state.nearBottom = true;
   await streamAssistant(conv, assistant, { conversationId: conv.id.startsWith('local_') ? undefined : conv.id, message: text, modelId: model.id, assistantId: conv.assistantId || undefined });
 }
-function stopGeneration() {
+async function stopGeneration() {
   if (!state.isStreaming || !state.abortCtrl) return;
+  // 后台可继续模式：先明确通知电脑停止上游并保存部分回答，再释放本机读取；不能只断开连接，否则电脑会继续生成。
+  // 新对话首个 meta 到达后，本地临时 id 会替换为服务器 id；以当前流所属会话的真实 id 为准。
+  const activeConv = getActive();
+  const convId = (activeConv && activeConv.id) || state.streamingConvId;
+  if (convId && !convId.startsWith('local_') && state.token) {
+    try { await api('/api/chat/stop', { method: 'POST', body: { conversationId: convId } }); } catch { /* 即使网络失败也释放界面读取；电脑超时后自行结束 */ }
+  }
   try { state.abortCtrl.abort(); } catch { /* ignore */ }
+}
+/** 手机回到前台：若连接曾在后台断开，服务器仍可能在生成。轮询只读会话状态，完成后一次同步完整回答。 */
+async function resumeBackgroundGeneration() {
+  if (state.isStreaming) return;
+  const conv = getActive(); if (!conv || !conv.id || conv.id.startsWith('local_') || !Array.isArray(conv.messages)) return;
+  const last = conv.messages[conv.messages.length - 1];
+  if (!last || last.role !== 'assistant' || last.errorCode !== 'stream_background') return;
+  const id = conv.id;
+  for (let attempt = 0; attempt < 300; attempt++) {
+    if (state.activeId !== id || state.isStreaming || !state.token) return;
+    try {
+      const data = await api(`/api/conversations/${encodeURIComponent(id)}`);
+      if (data.activeGeneration) {
+        const current = getActive();
+        if (current && current.id === id) {
+          const tail = current.messages[current.messages.length - 1];
+          if (tail && tail.errorCode === 'stream_background') { tail.errorMessage = '回到手机了，回答仍在电脑上生成，请稍候…'; renderMessages(); updateSendState(); }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        continue;
+      }
+      const loaded = await syncConversation(id);
+      if (state.activeId === id) {
+        const finalTail = loaded?.messages?.[loaded.messages.length - 1];
+        showToast(finalTail?.role === 'assistant' ? '后台回答已完成，已同步到手机' : '后台生成已结束，但未找到完整回答，可在电脑控制台查看日志');
+      }
+      return;
+    } catch { await new Promise((resolve) => setTimeout(resolve, 1500)); }
+  }
 }
 async function retryAssistant(index) {
   if (state.isStreaming) return;
@@ -1560,6 +1621,30 @@ function bindEvents() {
   els.drawerOverlay.addEventListener('click', closeDrawer);
   els.newBtn.addEventListener('click', startNewChat);
   els.drawerNewBtn.addEventListener('click', startNewChat);
+  const updateVersionLabel = document.getElementById('nativeAppVersion');
+  const updateButton = document.getElementById('checkUpdateBtn');
+  const updateHint = document.getElementById('updateCheckHint');
+  const nativeUpdateBridge = window.FufuNative && typeof window.FufuNative.checkForUpdatesNow === 'function' ? window.FufuNative : null;
+  if (nativeUpdateBridge) {
+    try { updateVersionLabel.textContent = '当前手机端：' + (typeof nativeUpdateBridge.getAppVersion === 'function' ? nativeUpdateBridge.getAppVersion() : '原生 App'); } catch { updateVersionLabel.textContent = '当前运行：芙芙 Android 原生 App'; }
+    updateButton.addEventListener('click', () => {
+      updateButton.disabled = true; updateHint.textContent = '正在检查电脑端更新…';
+      try { nativeUpdateBridge.checkForUpdatesNow(); } catch { updateButton.disabled = false; updateHint.textContent = '无法启动原生更新检查，请重启 App 后重试。'; return; }
+      setTimeout(() => { updateButton.disabled = false; updateHint.textContent = '检查完成：如有新版会弹出下载与安装确认；已是最新或无法连接也会明确提示。'; }, 1800);
+    });
+  } else {
+    updateVersionLabel.textContent = '当前使用浏览器 / PWA 方式，不经过 Android 安装器更新。';
+    updateButton.textContent = '查询电脑端手机壳版本';
+    updateButton.addEventListener('click', async () => {
+      updateButton.disabled = true; updateHint.textContent = '正在查询电脑端…';
+      try {
+        const res = await fetch('/api/mobile/update', { headers: { Accept: 'application/json' }, cache: 'no-store' }); if (!res.ok) throw new Error('电脑端没有提供手机更新信息');
+        const payload = await res.json(); const u = payload.update;
+        updateHint.textContent = u ? `电脑端提供 Android 手机壳 v${u.versionName}（${u.versionCode}）。浏览器/PWA 无法通过系统安装 APK，请在安卓 App 内检查并安装更新。` : '电脑端尚未提供 Android 手机壳更新包。';
+      } catch (err) { updateHint.textContent = err?.message || '查询失败，请确认电脑端在线。'; }
+      finally { updateButton.disabled = false; }
+    });
+  }
   els.drawerInviteBtn.addEventListener('click', () => openSheet('invite'));
   els.manageAccountsBtn.addEventListener('click', () => openSheet('accounts'));
   els.aboutBtn.addEventListener('click', () => openSheet('about'));
@@ -1788,7 +1873,7 @@ function bindEvents() {
   });
   els.toastAction.addEventListener('click', hideToast);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && state.token && !state.isStreaming && state.booted) refreshHealth({ manual: false });
+    if (!document.hidden && state.token && !state.isStreaming && state.booted) { refreshHealth({ manual: false }); resumeBackgroundGeneration(); }
   });
   setInterval(() => {
     if (!document.hidden && state.token && !state.isStreaming && state.booted) refreshHealth({ manual: false });

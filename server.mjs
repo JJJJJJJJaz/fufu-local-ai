@@ -212,6 +212,8 @@ export function createGateway(options = {}) {
   const staticDir = options.staticDir || PUBLIC_DIR;
   const onRestoreRequested = typeof options.onRestoreRequested === 'function' ? options.onRestoreRequested : null;
   let guiRestoreBusy = false;
+  // 正在生成回答的会话（只在电脑端进程内）：HTTP 连接断开不等于任务取消；显式 Stop 才中止上游。
+  const activeGenerations = new Map();
   const forcedAdminTrustedOnly = options.adminTrustedOnly === true || env.FUFU_ADMIN_TRUSTED_ONLY === '1';
   let adminTrustedOnly = forcedAdminTrustedOnly;
   const staticGzipCache = new Map();
@@ -785,7 +787,7 @@ export function createGateway(options = {}) {
       const conv = requireOwnedConversation(m[1], session.account.id);
       if (method === 'GET') {
         const messages = store.getMessages(conv.id).map(publicMessage);
-        return sendJson(res, 200, { conversation: { ...publicConversation(conv), messageCount: messages.length }, messages });
+        return sendJson(res, 200, { conversation: { ...publicConversation(conv), messageCount: messages.length }, messages, activeGeneration: activeGenerations.has(conv.id) });
       }
       if (method === 'PATCH') {
         const body = await readJson(req);
@@ -811,6 +813,14 @@ export function createGateway(options = {}) {
         store.addEvent({ deviceId: session.device.id, type: 'conversation.deleted', level: 'warn', message: `账户「${session.account.username}」删除了对话「${conv.title}」` });
         return sendJson(res, 200, { ok: true });
       }
+    }
+
+    if (pathname === '/api/chat/stop' && method === 'POST') {
+      const session = authSession(req); const body = await readJson(req, 4096); const id = String(body.conversationId || '');
+      if (id) requireOwnedConversation(id, session.account.id);
+      const active = id ? activeGenerations.get(id) : null;
+      if (active) active.abort();
+      return sendJson(res, 200, { ok: true, stopped: !!active });
     }
 
     if (pathname === '/api/chat' && method === 'POST') {
@@ -884,13 +894,18 @@ export function createGateway(options = {}) {
     if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
     let clientGone = false;
+    // 新手机前端带此后台标记：切后台/WebView 连接被挂起时，上游仍继续完成并写入电脑数据库；取消只能用 /api/chat/stop。
+    const backgroundMode = String(req.headers['x-fufu-background'] || '') === '1';
     let activeAbort = null;
+    let stopRequested = false;
     const sse = (obj) => {
       if (res.writableEnded || res.destroyed || clientGone) return;
       res.write(`data: ${JSON.stringify(obj)}\n\n`);
     };
-    const onClose = () => { clientGone = true; if (activeAbort) { try { activeAbort.abort(); } catch { /* ignore */ } } };
+    const onClose = () => { clientGone = true; if (!backgroundMode && activeAbort) { try { activeAbort.abort(); } catch { /* ignore */ } } };
     res.on('close', onClose);
+    const generationEntry = { backgroundMode, abort: () => { stopRequested = true; if (activeAbort) { try { activeAbort.abort(); } catch { /* ignore */ } } } };
+    activeGenerations.set(conv.id, generationEntry);
     sse({ type: 'meta', conversationId: conv.id, title: conv.title, userMessage: publicMessage(userMessage), model: config.toPublic(model) });
 
     const apiKey = config.resolveApiKey(model);
@@ -964,7 +979,7 @@ export function createGateway(options = {}) {
             });
           } catch (err) {
             clearTimeout(opTimer);
-            if (!clientGone) {
+            if ((!clientGone || backgroundMode) && !stopRequested) {
               const reason = opTimedOut ? '整理超时' : (err?.message || '整理模型调用失败');
               fallbackUsed = true;
               const fallback = fallbackTrimMessages({
@@ -997,7 +1012,7 @@ export function createGateway(options = {}) {
     let streamError = null;
     let mainTimedOut = false;
 
-    if (!clientGone) {
+    if ((!clientGone || backgroundMode) && !stopRequested) {
       const mainController = new AbortController();
       activeAbort = mainController;
       const timer = setTimeout(() => { mainTimedOut = true; mainController.abort(); }, mainTimeoutMs);
@@ -1029,7 +1044,7 @@ export function createGateway(options = {}) {
     }
 
     const elapsedMs = Math.max(0, Math.round(performance.now() - started));
-    const isAborted = clientGone && !mainTimedOut;
+    const isAborted = stopRequested || (clientGone && !backgroundMode && !mainTimedOut);
     let outcome = 'ok';
     let errorCode = null;
     let errorMessage = null;
@@ -1073,6 +1088,7 @@ export function createGateway(options = {}) {
       }
     }
     res.removeListener('close', onClose);
+    if (activeGenerations.get(conv.id) === generationEntry) activeGenerations.delete(conv.id);
     if (!res.writableEnded) res.end();
   }
 

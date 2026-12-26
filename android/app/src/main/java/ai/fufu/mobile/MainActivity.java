@@ -80,7 +80,7 @@ public class MainActivity extends Activity {
     private static final String PREFS = "fufu_mobile_prefs";
     private static final String KEY_SERVER = "server_url";
     private static final String REPO_URL = "https://github.com/JJJJJJJJaz/fufu-local-ai";
-    private static final String VERSION = "0.3.0";
+    private static final String VERSION = "0.3.1";
     private static final String KEY_SKIPPED_UPDATE_CODE = "skipped_update_version_code";
     private static final long UPDATE_CHECK_COOLDOWN_MS = 30_000L;
     private static final long UPDATE_LATER_COOLDOWN_MS = 30 * 60_000L;
@@ -203,6 +203,9 @@ public class MainActivity extends Activity {
             } catch (Throwable e) { return ""; }
         }
         @JavascriptInterface public String getKeyProtection() { return prefs.getBoolean(KEY_ADMIN_KEY_STRONGBOX, false) ? "AndroidKeyStore StrongBox 请求已成功" : "AndroidKeyStore（未确认 StrongBox）"; }
+        @JavascriptInterface public String getAppVersion() { return installedVersionName() + "（" + installedVersionCode() + "）"; }
+        /** 手机设置页「检查更新」：绕过自动检查冷却与被忽略版本，始终给出明确结果；发现新版显示原生下载/校验/安装确认对话框。 */
+        @JavascriptInterface public void checkForUpdatesNow() { runOnUiThread(new Runnable() { @Override public void run() { maybeCheckForUpdate(true); } }); }
         @JavascriptInterface public void openAdminPairingDialog() { runOnUiThread(new Runnable() { @Override public void run() { openAdminPairingDialogNative(); } }); }
     }
 
@@ -613,17 +616,21 @@ public class MainActivity extends Activity {
         } finally { try { in.close(); } catch (Exception ignored) { } }
     }
 
-    private void maybeCheckForUpdate() {
+    private void maybeCheckForUpdate() { maybeCheckForUpdate(false); }
+    private void maybeCheckForUpdate(final boolean manual) {
         long now = System.currentTimeMillis();
-        if (currentServer.isEmpty() || updateCheckRunning || updateDownloading || pendingInstallFile != null) return;
-        if (now < suppressUpdateUntil) return;
-        if (now - lastUpdateCheckAt < UPDATE_CHECK_COOLDOWN_MS) return;
+        if (currentServer.isEmpty() || updateDownloading || pendingInstallFile != null) { if (manual) showUpdateError("请先连接你的电脑服务器。"); return; }
+        if (updateCheckRunning) { if (manual) android.widget.Toast.makeText(this, "正在检查更新，请稍候…", android.widget.Toast.LENGTH_SHORT).show(); return; }
+        if (!manual && now < suppressUpdateUntil) return;
+        if (!manual && now - lastUpdateCheckAt < UPDATE_CHECK_COOLDOWN_MS) return;
         lastUpdateCheckAt = now;
         updateCheckRunning = true;
+        if (manual) android.widget.Toast.makeText(this, "正在检查手机端更新…", android.widget.Toast.LENGTH_SHORT).show();
         final String base = currentServer.endsWith("/") ? currentServer : currentServer + "/";
         new Thread(new Runnable() {
             @Override public void run() {
                 JSONObject found = null;
+                boolean reachable = false;
                 HttpURLConnection conn = null;
                 try {
                     conn = (HttpURLConnection) new URL(base + "api/mobile/update").openConnection();
@@ -633,6 +640,7 @@ public class MainActivity extends Activity {
                     if (conn.getResponseCode() == 200) {
                         JSONObject root = new JSONObject(httpText(conn));
                         JSONObject update = root.optJSONObject("update");
+                        reachable = true;
                         if (update != null) {
                             String pkg = update.optString("package", "");
                             long code = update.optLong("versionCode", -1);
@@ -644,8 +652,8 @@ public class MainActivity extends Activity {
                                     && sha.matches("[0-9a-f]{64}") && size > 0 && size <= MAX_UPDATE_APK_BYTES && !apkUrl.isEmpty();
                             long installed = installedVersionCode();
                             long skipped = prefs.getLong(KEY_SKIPPED_UPDATE_CODE, 0);
-                            if (validShape && code > installed && code > skipped) {
-                                if (!(laterUpdateCode == code && System.currentTimeMillis() < laterUpdateUntil)) {
+                            if (validShape && code > installed && (manual || code > skipped)) {
+                                if (manual || !(laterUpdateCode == code && System.currentTimeMillis() < laterUpdateUntil)) {
                                     URL resolved = new URL(new URL(base), apkUrl);
                                     if ("https".equalsIgnoreCase(resolved.getProtocol()) || "http".equalsIgnoreCase(resolved.getProtocol())) {
                                         update.put("_downloadUrl", resolved.toString());
@@ -658,10 +666,15 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) { /* 离线/旧电脑没有更新接口：静默跳过，不影响聊天 */ }
                 finally { if (conn != null) conn.disconnect(); }
                 final JSONObject offer = found;
+                final boolean reached = reachable;
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
                         updateCheckRunning = false;
                         if (offer != null && !isFinishing() && !isDestroyed()) showUpdateAvailable(offer);
+                        else if (manual && !isFinishing() && !isDestroyed()) {
+                            if (reached) new AlertDialog.Builder(MainActivity.this).setTitle("已是最新版本").setMessage("当前手机端版本：" + installedVersionName() + "（" + installedVersionCode() + "）。\n电脑端暂未提供比当前更新的手机端安装包。").setPositiveButton("知道了", null).show();
+                            else showUpdateError("无法读取电脑端的手机更新信息。请确认电脑芙芙已启动、手机网络可访问当前服务器地址。");
+                        }
                     }
                 });
             }

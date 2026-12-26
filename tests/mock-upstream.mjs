@@ -179,7 +179,7 @@ export async function startMockUpstream({ port = 0, apiKey = MOCK_API_KEY } = {}
       let finished = false;
       res.on('close', () => { if (!finished) state.aborted += 1; });
       const send = (obj) => { if (!res.destroyed && !res.writableEnded) res.write(`data: ${JSON.stringify(obj)}\n\n`); };
-      const delay = mode === 'slow' ? 140 : 9;
+      const delay = mode === 'slow' ? (Number(state.slowDelayMs) || 140) : 9;
 
       send({ id: 'mock-' + call, object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] });
 

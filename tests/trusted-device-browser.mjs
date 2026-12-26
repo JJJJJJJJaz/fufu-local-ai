@@ -29,6 +29,8 @@ try {
     }
     window.FufuNative = {
       getCredentialId() { return cred; },
+      getAppVersion() { return '0.3.1（5）'; },
+      checkForUpdatesNow() { window.__nativeUpdateChecks = (window.__nativeUpdateChecks || 0) + 1; },
       async signBase64(payloadBase64) { const key = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']); const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, b64Bytes(payloadBase64))); const der = rawToDer(sig); let bin = ''; for (const b of der) bin += String.fromCharCode(b); return btoa(bin); }
     };
   })();`;
@@ -38,6 +40,15 @@ try {
   await ph.waitFor(`!document.getElementById('appShell').hidden && document.getElementById('authView').hidden && document.getElementById('statusText').textContent === '模型就绪'`, { timeout: 15000, label: 'native trusted auto login enters app without password' });
   const logged = await ev(`({ token: (localStorage.getItem('jinshan.token.v1') || '').length, username: JSON.parse(localStorage.getItem('jinshan.account.v1')).username, role: JSON.parse(localStorage.getItem('jinshan.account.v1')).role, device: document.getElementById('drawerDevice')?.textContent || '', persistedCred: !!(window.__dummy) })`);
   assert.ok(logged.token > 30); assert.equal(logged.role, 'admin');
+  // 手机设置页：显示原生壳版本；点击检查更新调用原生桥（由原生层请求更新清单并弹结果）。
+  await ev(`document.getElementById('statusPill').click()`);
+  await ph.waitFor(`!document.getElementById('settingsSheet').hidden`, { timeout: 5000, label: 'settings sheet opens' });
+  assert.match(await ev(`document.getElementById('nativeAppVersion').textContent`), /0\.3\.1.*5/);
+  await ev(`document.getElementById('checkUpdateBtn').click()`);
+  await ph.waitFor(`window.__nativeUpdateChecks === 1`, { timeout: 3000, label: 'settings button invokes native update checker' });
+  assert.match(await ev(`document.getElementById('updateCheckHint').textContent`), /正在检查|检查完成/);
+  console.log('  ✓ 手机设置显示原生壳版本，点击「检查更新」调用原生手动检查桥并给出反馈');
+  await ev(`document.querySelector('[data-close-sheet]').click()`);
   const me = await fetch(base + '/api/me', { headers: { Authorization: 'Bearer ' + await ev(`localStorage.getItem('jinshan.token.v1')`) } }).then((r) => r.json()); assert.equal(me.account.role, 'admin'); assert.equal(me.capabilities.totpEnabled, false);
   console.log('  ✓ 有已配对原生桥时，打开 App 直接对随机挑战签名进入管理员界面，无密码/TOTP提示，无第三方验证器');
   // 撤销唯一管理员手机：已有令牌立即失效；重新加载时自动尝试一次会失败并显示恢复说明，不循环、不保留旧令牌。
@@ -50,6 +61,6 @@ try {
   const unexpected = chrome.errors.filter((e) => !(e.kind === 'log.network' && /401 \(Unauthorized\)|403 \(Forbidden\)/.test(e.text)));
   assert.deepEqual(unexpected, [], '除预期认证拒绝外无脚本/CSP错误');
   if (chrome.errors.length) console.log(`  （已忽略 ${chrome.errors.length} 条预期的 401/403 网络日志）`);
-  console.log('管理员可信设备浏览器模拟验证通过：2 项');
+  console.log('管理员可信设备浏览器模拟验证通过：3 项');
 } catch (err) { console.error('管理员可信设备浏览器模拟验证失败：', err?.stack || err); if (chrome) console.error(JSON.stringify(chrome.errors?.slice(-6) || [], null, 2)); try { if (chrome) console.error(await makeHelpers(chrome.session).evaluate(`({authHidden:document.getElementById('authView').hidden,appHidden:document.getElementById('appShell').hidden,error:document.getElementById('authError').textContent,bootHidden:document.getElementById('bootScreen').hidden})`)); } catch {} process.exitCode = 1; }
 finally { try { if (chrome) await chrome.close(); } catch {} try { if (gw) await gw.close(); } catch {} try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {} }
