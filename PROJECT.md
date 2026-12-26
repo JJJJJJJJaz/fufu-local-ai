@@ -212,3 +212,5 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 - v0.11.0：新生产实例 Store不种子默认管理员；首次 /api/setup/status needsSetup，boot直接显示创建主机管理员表单。POST /api/setup/owner仅回环或正确高熵bootstrap令牌；用户名/密码验证、至少12位、拒绝常见弱/含用户名/纯重复；BEGIN IMMEDIATE事务仅0账户创建唯一管理员；成功删密文bootstrap-token.txt并永久410。未初始化登录/注册503 setup_required，LAN绑定拒绝。CLI bootstrap-url输出一次性链接。旧tests自动化入口显式legacy夹具，生产不启用。bootstrap-owner.test2项、bootstrap-browser真实Chrome通过、accounts12回归。
 - v0.11.2：前端reconcileGenerationSnapshot接入boot/visibilitychange/online/pageshow/断线，running partial轮询、interrupted空内容系统提示、completed同步最终消息；服务端handleChat外层try/finally清heartbeat/activeGenerations并failed收尾；prune按completed_at清所有非running终态含null messageId；generation-durability 2项、Chrome主回归44项通过。尚未专项浏览器断注入E2E与独立owner watchdog；不放为已做。发布并同步个人。
 - v0.12.0：定位文档；摘要JSON不可信历史隔离，真实Qwen定向2案例PASS；普通成员统一环境每日token/并发/模型白名单，新增member-limits集成测试通过；回环mock基准脚本短测。未做逐成员管理UI/摘要管理新UI；无双平台新验证不夸大。
+
+- v0.12.1：成员账本schema4（预留/估算/失败/回收）、摘要治理与真实Qwen红队5项、增量游标与前端恢复、删除生命周期、未来schema拒绝、网关单实例锁。Windows本地22文件与Chrome专项、Colab Linux六组通过；候选1e9f9e9 Docker CI全绿。发布仍保留同步压缩/逐成员UI/job lease/长稳/签名等未做说明。
