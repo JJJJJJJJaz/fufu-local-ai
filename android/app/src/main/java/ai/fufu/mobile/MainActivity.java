@@ -80,7 +80,7 @@ public class MainActivity extends Activity {
     private static final String PREFS = "fufu_mobile_prefs";
     private static final String KEY_SERVER = "server_url";
     private static final String REPO_URL = "https://github.com/JJJJJJJJaz/fufu-local-ai";
-    private static final String VERSION = "0.3.1";
+    private static final String VERSION = "0.3.2";
     private static final String KEY_SKIPPED_UPDATE_CODE = "skipped_update_version_code";
     private static final long UPDATE_CHECK_COOLDOWN_MS = 30_000L;
     private static final long UPDATE_LATER_COOLDOWN_MS = 30 * 60_000L;
@@ -206,6 +206,9 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String getAppVersion() { return installedVersionName() + "（" + installedVersionCode() + "）"; }
         /** 手机设置页「检查更新」：绕过自动检查冷却与被忽略版本，始终给出明确结果；发现新版显示原生下载/校验/安装确认对话框。 */
         @JavascriptInterface public void checkForUpdatesNow() { runOnUiThread(new Runnable() { @Override public void run() { maybeCheckForUpdate(true); } }); }
+        /** 原顶部「服务器」：从设置按需打开；仍使用原生已保存的服务器配置页，不被网页读取或改写任意 URL。 */
+        @JavascriptInterface public void openServerSettings() { runOnUiThread(new Runnable() { @Override public void run() { showSetup(currentServer.isEmpty() ? serverInput.getText().toString().trim() : currentServer); } }); }
+        @JavascriptInterface public void reloadFromServer() { runOnUiThread(new Runnable() { @Override public void run() { if (webView != null) webView.reload(); } }); }
         @JavascriptInterface public void openAdminPairingDialog() { runOnUiThread(new Runnable() { @Override public void run() { openAdminPairingDialogNative(); } }); }
     }
 
@@ -271,53 +274,8 @@ public class MainActivity extends Activity {
         root.setBackgroundResource(R.drawable.bg_setup);
         root.setFitsSystemWindows(true);
 
-        // 原生顶栏：品牌 + 刷新 + 服务器设置
-        LinearLayout toolbar = new LinearLayout(this);
-        toolbar.setOrientation(LinearLayout.HORIZONTAL);
-        toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        toolbar.setBackgroundResource(R.drawable.bg_toolbar);
-        pad(toolbar, 18, 8, 8, 8);
-        ImageView brandLogo = new ImageView(this);
-        brandLogo.setImageResource(R.drawable.fufu_logo);
-        brandLogo.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        brandLogo.setContentDescription("芙芙图标");
-        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(38), dp(38));
-        logoLp.rightMargin = dp(9);
-        toolbar.addView(brandLogo, logoLp);
-        LinearLayout brand = new LinearLayout(this);
-        brand.setOrientation(LinearLayout.VERTICAL);
-        TextView brandName = textView("芙芙", 23f, getColor(R.color.fufu_pearl), Typeface.BOLD);
-        brandName.setTypeface(Typeface.create("serif", Typeface.BOLD));
-        brandName.setLetterSpacing(0.10f);
-        brand.addView(brandName);
-        TextView brandSub = textView(getString(R.string.brand_sub), 8.5f, getColor(R.color.fufu_cyan), Typeface.NORMAL);
-        brandSub.setLetterSpacing(0.15f);
-        brand.addView(brandSub);
-        toolbar.addView(brand, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView refresh = textView(getString(R.string.toolbar_refresh), 13f, getColor(R.color.fufu_soft), Typeface.NORMAL);
-        refresh.setGravity(Gravity.CENTER);
-        refresh.setClickable(true);
-        refresh.setFocusable(true);
-        refresh.setBackgroundResource(R.drawable.bg_button_ghost);
-        pad(refresh, 13, 8, 13, 8);
-        refresh.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { onRefreshPressed(); } });
-        toolbar.addView(refresh);
-
-        TextView bind = textView("绑定", 13f, getColor(R.color.fufu_soft), Typeface.NORMAL);
-        bind.setGravity(Gravity.CENTER); bind.setClickable(true); bind.setFocusable(true); bind.setBackgroundResource(R.drawable.bg_button_ghost); pad(bind, 11, 8, 11, 8);
-        bind.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { openAdminPairingDialogNative(); } });
-        toolbar.addView(bind);
-
-        TextView serverBtn = textView(getString(R.string.toolbar_server), 13f, getColor(R.color.fufu_cyan_strong), Typeface.BOLD);
-        serverBtn.setGravity(Gravity.CENTER);
-        serverBtn.setClickable(true);
-        serverBtn.setFocusable(true);
-        pad(serverBtn, 14, 8, 10, 8);
-        serverBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showSetup(serverInput.getText().toString().trim().isEmpty() ? currentServer : serverInput.getText().toString().trim()); } });
-        toolbar.addView(serverBtn);
-        root.addView(toolbar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
+        // v0.8.2：不再创建原生品牌/刷新/绑定/服务器顶栏。保留 Android 系统状态栏（root.fitsSystemWindows）与网页自己的左侧抽屉/页面头部。
+        // 服务器切换与管理员绑定改由 WebView 设置的 FufuNative 桥按需打开；品牌及更新/关于留在设置内。
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
         progress.setIndeterminate(false);

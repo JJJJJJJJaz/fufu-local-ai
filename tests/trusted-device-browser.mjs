@@ -29,8 +29,11 @@ try {
     }
     window.FufuNative = {
       getCredentialId() { return cred; },
-      getAppVersion() { return '0.3.1（5）'; },
+      getAppVersion() { return '0.3.2（6）'; },
       checkForUpdatesNow() { window.__nativeUpdateChecks = (window.__nativeUpdateChecks || 0) + 1; },
+      openServerSettings() { window.__nativeServerOpens = (window.__nativeServerOpens || 0) + 1; },
+      reloadFromServer() { window.__nativeReloads = (window.__nativeReloads || 0) + 1; },
+      openAdminPairingDialog() { window.__nativeBindOpens = (window.__nativeBindOpens || 0) + 1; },
       async signBase64(payloadBase64) { const key = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']); const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, b64Bytes(payloadBase64))); const der = rawToDer(sig); let bin = ''; for (const b of der) bin += String.fromCharCode(b); return btoa(bin); }
     };
   })();`;
@@ -43,11 +46,21 @@ try {
   // 手机设置页：显示原生壳版本；点击检查更新调用原生桥（由原生层请求更新清单并弹结果）。
   await ev(`document.getElementById('statusPill').click()`);
   await ph.waitFor(`!document.getElementById('settingsSheet').hidden`, { timeout: 5000, label: 'settings sheet opens' });
-  assert.match(await ev(`document.getElementById('nativeAppVersion').textContent`), /0\.3\.1.*5/);
+  assert.match(await ev(`document.getElementById('nativeAppVersion').textContent`), /0\.3\.2.*6/);
   await ev(`document.getElementById('checkUpdateBtn').click()`);
   await ph.waitFor(`window.__nativeUpdateChecks === 1`, { timeout: 3000, label: 'settings button invokes native update checker' });
   assert.match(await ev(`document.getElementById('updateCheckHint').textContent`), /正在检查|检查完成/);
   console.log('  ✓ 手机设置显示原生壳版本，点击「检查更新」调用原生手动检查桥并给出反馈');
+  // 原顶部原生工具栏已移除后：服务器/刷新/管理员绑定/关于都从设置按需打开，抽屉不再单独有关于按钮。
+  assert.equal(await ev(`document.getElementById('aboutBtn').closest('#settingsSheet') !== null`), true, '关于芙芙位于设置内');
+  assert.equal(await ev(`!document.getElementById('nativeConnectionGroup').hidden && !document.getElementById('nativeAdminTools').hidden`), true, '原生管理员设置显示连接与可信手机入口');
+  await ev(`document.getElementById('changeServerBtn').click()`);
+  await ev(`document.getElementById('reloadConnectionBtn').click()`);
+  await ev(`document.getElementById('bindAdminPhoneBtn').click()`);
+  assert.deepEqual(await ev(`({server:window.__nativeServerOpens,reload:window.__nativeReloads,bind:window.__nativeBindOpens})`), { server: 1, reload: 1, bind: 1 });
+  await ev(`document.getElementById('aboutBtn').click()`);
+  await ph.waitFor(`!document.getElementById('aboutSheet').hidden`, { timeout: 5000, label: 'about opens from settings' });
+  console.log('  ✓ 设置中可打开服务器、刷新连接、管理员绑定及关于芙芙；关于不再单独放抽屉');
   await ev(`document.querySelector('[data-close-sheet]').click()`);
   const me = await fetch(base + '/api/me', { headers: { Authorization: 'Bearer ' + await ev(`localStorage.getItem('jinshan.token.v1')`) } }).then((r) => r.json()); assert.equal(me.account.role, 'admin'); assert.equal(me.capabilities.totpEnabled, false);
   console.log('  ✓ 有已配对原生桥时，打开 App 直接对随机挑战签名进入管理员界面，无密码/TOTP提示，无第三方验证器');

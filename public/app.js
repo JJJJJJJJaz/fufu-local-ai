@@ -11,7 +11,7 @@ const LS = {
   hidden: 'jinshan.hidden.v1',
   settings: 'jinshan.settings.v1'
 };
-const VERSION = '0.8.1';
+const VERSION = '0.8.2';
 
 const state = {
   token: localStorage.getItem(LS.token) || '',
@@ -1309,6 +1309,18 @@ async function copyText(text) {
     return ok;
   } catch { return false; }
 }
+/** 原原生顶栏的绑定/刷新/服务器已迁入设置；仅原生壳显示连接工具，仅管理员显示可信手机绑定。 */
+function updateNativeSettingsGroups() {
+  const bridge = window.FufuNative;
+  const connection = document.getElementById('nativeConnectionGroup');
+  const adminTools = document.getElementById('nativeAdminTools');
+  if (connection) connection.hidden = !(bridge && typeof bridge.openServerSettings === 'function');
+  if (adminTools) adminTools.hidden = !(bridge && typeof bridge.openAdminPairingDialog === 'function' && state.account?.role === 'admin');
+  const info = document.getElementById('settingsServerInfo');
+  if (info) info.textContent = `当前电脑：${state.server?.name || '芙芙主机'} · 网关 ${state.server?.version || VERSION} · ${state.health === 'offline' ? '离线' : '已连接'}`;
+  const updateVersion = document.getElementById('nativeAppVersion');
+  if (updateVersion && bridge && typeof bridge.getAppVersion === 'function') { try { updateVersion.textContent = '当前手机端：' + bridge.getAppVersion(); } catch { /* ignore */ } }
+}
 function openSheet(name) {
   closeDrawer();
   state.activeSheet = name;
@@ -1318,7 +1330,7 @@ function openSheet(name) {
   if (map[name]) map[name].hidden = false;
   if (name === 'stats') renderStatsSheet();
   if (name === 'model') renderModelList();
-  if (name === 'settings') renderThemePicker();
+  if (name === 'settings') { renderThemePicker(); updateNativeSettingsGroups(); }
   if (name === 'about') renderAbout();
   if (name === 'invite') { state.lastInvitation = null; loadInvitations(); }
   if (name === 'accounts') loadManagedAccounts();
@@ -1625,6 +1637,13 @@ function bindEvents() {
   const updateButton = document.getElementById('checkUpdateBtn');
   const updateHint = document.getElementById('updateCheckHint');
   const nativeUpdateBridge = window.FufuNative && typeof window.FufuNative.checkForUpdatesNow === 'function' ? window.FufuNative : null;
+  const reloadConnectionBtn = document.getElementById('reloadConnectionBtn');
+  const changeServerBtn = document.getElementById('changeServerBtn');
+  const bindAdminPhoneBtn = document.getElementById('bindAdminPhoneBtn');
+  if (reloadConnectionBtn) reloadConnectionBtn.addEventListener('click', () => { try { window.FufuNative?.reloadFromServer?.(); } catch { showToast('刷新失败，请重新打开 App'); } });
+  if (changeServerBtn) changeServerBtn.addEventListener('click', () => { try { window.FufuNative?.openServerSettings?.(); } catch { showToast('无法打开服务器设置'); } });
+  if (bindAdminPhoneBtn) bindAdminPhoneBtn.addEventListener('click', () => { try { window.FufuNative?.openAdminPairingDialog?.(); } catch { showToast('无法打开管理员绑定'); } });
+  updateNativeSettingsGroups();
   if (nativeUpdateBridge) {
     try { updateVersionLabel.textContent = '当前手机端：' + (typeof nativeUpdateBridge.getAppVersion === 'function' ? nativeUpdateBridge.getAppVersion() : '原生 App'); } catch { updateVersionLabel.textContent = '当前运行：芙芙 Android 原生 App'; }
     updateButton.addEventListener('click', () => {

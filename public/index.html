@@ -237,11 +237,6 @@
         <span class="drawer-link-copy"><strong>账户管理</strong><small>查看并删除普通账户</small></span>
         <svg class="drawer-link-arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
       </button>
-      <button id="aboutBtn" class="drawer-link" type="button">
-        <span class="drawer-link-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><path d="M12 11v5.2m0-8.4v.2"/></svg></span>
-        <span class="drawer-link-copy"><strong>关于芙芙</strong><small>版本、隐私与开源说明</small></span>
-        <svg class="drawer-link-arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
-      </button>
     </div>
     <div class="drawer-foot">
       <span class="drawer-foot-dot"></span>
@@ -371,12 +366,30 @@
         </div>
       </div>
     </div>
+    <div class="settings-group" id="nativeConnectionGroup" hidden>
+      <h3>连接与服务器</h3>
+      <p class="settings-note">查看当前电脑连接，重新加载网页与同步，或仅在需要时打开原生服务器地址设置。切换电脑不会删除聊天记录或可信设备密钥。</p>
+      <p class="settings-note" id="settingsServerInfo">—</p>
+      <div class="settings-actions">
+        <button id="reloadConnectionBtn" class="secondary-button" type="button">刷新连接</button>
+        <button id="changeServerBtn" class="secondary-button" type="button">切换电脑服务器</button>
+      </div>
+    </div>
+    <div class="settings-group" id="nativeAdminTools" hidden>
+      <h3>管理员可信手机</h3>
+      <p class="settings-note">仅管理员可见。此手机的私钥只保存在 Android 系统密钥库，用于向电脑签名登录；普通成员不需要绑定。</p>
+      <div class="settings-actions">
+        <button id="bindAdminPhoneBtn" class="secondary-button" type="button">绑定／重新配对这台管理员手机</button>
+      </div>
+      <p class="settings-note">手机丢失、换机或需要更换密钥时，先在电脑本机控制台撤销旧设备，再生成新的配对码并在这里绑定。电脑本机控制台始终可作为恢复入口。</p>
+    </div>
     <div class="settings-group" id="appUpdateGroup">
       <h3>手机应用更新</h3>
       <p class="settings-note">检查电脑端为芙芙手机 App 准备的新版安装包。发现更新后由 Android 系统确认安装；只更新手机壳，不会删除聊天记录或账户。</p>
       <p class="settings-note" id="nativeAppVersion">正在读取手机壳版本…</p>
       <div class="settings-actions">
         <button id="checkUpdateBtn" class="secondary-button" type="button">检查更新</button>
+        <button id="aboutBtn" class="secondary-button" type="button">关于芙芙</button>
       </div>
       <p class="settings-note" id="updateCheckHint" role="status" aria-live="polite"></p>
     </div>
@@ -389,7 +402,7 @@
       </div>
       <button id="unpairBtn" class="danger-button" type="button">退出当前账户</button>
     </div>
-<p class="settings-version">芙芙 · 本地 AI 随身版 <span id="settingsVersion">v0.8.1</span></p>
+<p class="settings-version">芙芙 · 本地 AI 随身版 <span id="settingsVersion">v0.8.2</span></p>
   </section>
 
   <!-- 底部弹出层：管理员邀请码 -->
@@ -444,13 +457,13 @@
         <svg viewBox="0 0 64 64"><circle cx="39" cy="22" r="11"/><path d="M7 51 25 25l11 16 7-9 14 19Z"/></svg>
       </span>
       <div class="about-hero-copy">
-<div class="about-name">芙芙 <span id="aboutVersion" class="about-version">v0.8.1</span></div>
+<div class="about-name">芙芙 <span id="aboutVersion" class="about-version">v0.8.2</span></div>
         <p>把电脑上的本地 AI，装进口袋。</p>
       </div>
     </div>
     <p class="about-lead">芙芙是一套私人 AI 的网页聊天入口：手机浏览器只负责显示与输入，账户、设备归属、模型推理、密钥和完整对话记录都留在你自己的电脑上。</p>
     <div class="about-facts">
-<div class="about-fact"><span class="about-fact-label">当前版本</span><strong id="aboutVersionDetail">0.8.1</strong></div>
+<div class="about-fact"><span class="about-fact-label">当前版本</span><strong id="aboutVersionDetail">0.8.2</strong></div>
       <div class="about-fact"><span class="about-fact-label">运行方式</span><strong>电脑本机网关 + Tailscale Funnel</strong></div>
       <div class="about-fact"><span class="about-fact-label">手机端形态</span><strong>浏览器网页 · PWA 安装可选</strong></div>
     </div>

@@ -326,21 +326,24 @@ async function run() {
   await ph.screenshot(path.join(SHOTS, '10-phone-welcome-dark.png'));
   step('设置面板显示绑定信息，切换深色主题正常');
 
-  // 手机侧边栏「关于」
+  // 关于芙芙不再放左侧抽屉；从抽屉进入设置后再打开关于。
   await evaluate(`document.getElementById('menuBtn').click()`);
   await ph.waitFor(`document.getElementById('drawer').classList.contains('open')`, { label: 'drawer opens for about' });
   assert.equal(await evaluate(`!!document.getElementById('aboutBtn')`), true);
+  assert.equal(await evaluate(`document.getElementById('aboutBtn').closest('#drawer') === null && document.getElementById('aboutBtn').closest('#settingsSheet') !== null`), true, '关于芙芙位于设置而不是抽屉');
+  await evaluate(`document.getElementById('statusPill').click()`);
+  await ph.waitFor(`!document.getElementById('settingsSheet').hidden`, { label: 'settings opens to about' });
   await evaluate(`document.getElementById('aboutBtn').click()`);
-  await ph.waitFor(`!document.getElementById('aboutSheet').hidden && document.getElementById('drawer').getAttribute('aria-hidden') === 'true'`, { label: 'phone about sheet opens from sidebar' });
+  await ph.waitFor(`!document.getElementById('aboutSheet').hidden`, { label: 'phone about sheet opens from settings' });
   const aboutPhone = await evaluate(`({ text: document.getElementById('aboutSheet').textContent, ver: document.getElementById('aboutVersion').textContent, detail: document.getElementById('aboutVersionDetail').textContent })`);
-  assert.equal(aboutPhone.ver, 'v0.8.1');
-  assert.equal(aboutPhone.detail, '0.8.1');
+  assert.equal(aboutPhone.ver, 'v0.8.2');
+  assert.equal(aboutPhone.detail, '0.8.2');
   for (const kw of ['上下文自动压缩', '你的对话在哪里', 'qrcode-generator', '你的问题，由你自己的电脑回答']) assert.ok(aboutPhone.text.includes(kw), `手机关于页缺少：${kw}`);
   await sleep(350);
   await ph.screenshot(path.join(SHOTS, '19-phone-about.png'));
   await evaluate(`document.querySelector('#aboutSheet [data-close-sheet]').click()`);
   await ph.waitFor(`document.getElementById('aboutSheet').hidden`, { label: 'phone about closes' });
-  step('手机左侧抽屉提供「关于芙芙」：版本、隐私、上下文压缩与开源许可');
+  step('手机设置内提供「关于芙芙」：版本、隐私、上下文压缩与开源许可；不再单独放抽屉');
 
   // ======================== 电脑端控制台 ========================
   adminChrome = await launchChrome({ userDataDir: path.join(TMP, `profile-admin-${Date.now()}`), width: 1440, height: 960, mobile: false, dpr: 1, colorScheme: 'dark' });
@@ -576,7 +579,7 @@ async function run() {
   assert.equal(await ae(`!!document.querySelector('.side-nav .nav-item[data-view="about"]')`), true);
   await ae(`document.querySelector('.nav-item[data-view="about"]').click()`);
   await ad.waitFor(`!!document.querySelector('.about-page') && document.getElementById('sectionTitle').textContent === '关于芙芙'`, { label: 'admin about page' });
-  assert.equal(await ae(`document.querySelector('.about-hero-main h2').textContent.replace(/\\s+/g, ' ').trim()`), '芙芙 v0.8.1');
+  assert.equal(await ae(`document.querySelector('.about-hero-main h2').textContent.replace(/\\s+/g, ' ').trim()`), '芙芙 v0.8.2');
   const aboutAdmin = await ae(`document.querySelector('.about-page').textContent`);
   for (const kw of ['隐私与信任边界', '上下文自动压缩', 'qrcode-generator', '自动回退为只保留最近原文', '它是什么']) assert.ok(aboutAdmin.includes(kw), `电脑关于页缺少：${kw}`);
   await sleep(350);
