@@ -167,14 +167,15 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 - 全部使用临时目录与 mock 上游，不读取真实 data。
 - 桌面版 v0.1.0：Electron 桌面壳和 C# 安装器已编译；验证了构建、静默安装、卸载、已安装程序启动、加载真实 DPAPI 个人数据、自带 Node 运行时启动本地网关以及退出后网关子进程清理。提示：Electron 运行时嵌入了网关源码但不直接使用其自带 Node 启动网关，而是由 `resources/node/node.exe` 独立进程运行 `server.mjs`，因为 Electron 34 的 Node 不含 `node:sqlite`。安装包未做代码签名、自动更新与图形化首次配置向导。
 - 模型自动启动监督器：`tests/model-launcher.test.mjs` 3 项通过，使用真实子进程与临时 HTTP 健康端点验证冷启动/复用/提前退出/超时清理；另在本机个人实例的私有数据目录配置真实 Qwen4 PolyStrata 服务（具体路径/启动参数不进入通用上游），实测已运行实例被识别复用、桌面冷启动自动拉起并等待健康、退出后模型进程树与端口完全回收。
-- Android 版 v0.1.1：原生 Java WebView 壳用 JDK25 + Android SDK Build-Tools 36.0.0 / Platform 36 编译为 `ai.fufu.mobile` v0.1.1（versionCode 2，minSdk 26，targetSdk 34），`aapt2` 资源/manifest 检查与 `apksigner verify`（v2+v3，RSA-3072，证书主体 `CN=JJJJJJJJaz`）通过；确认 APK 含新插画启动图标/标识、`REQUEST_INSTALL_PACKAGES`、`UpdateFileProvider`、`api/mobile/update` 和更新下载校验代码。个人构建默认指向既有 HTTPS Funnel，通用源码默认留空。电脑端 OTA 仓库已发布该个人签名包并验证清单/大小/SHA/下载字节。**未在安卓真机或模拟器上安装运行**：本机无连接设备且虚拟化未启用，自动更新从提示到系统安装器确认再到登录态保留的完整流程、触控/WebView/厂商 ROM/蜂窝网络实测仍缺。
+- Android 版 v0.1.1：原生 Java WebView 壳用 JDK25 + Android SDK Build-Tools 36.0.0 / Platform 36 编译为 `ai.fufu.mobile` v0.1.1（versionCode 2，minSdk 26，targetSdk 34），`aapt2` 资源/manifest 检查与 `apksigner verify`（v2+v3，RSA-3072，证书主体 `CN=JJJJJJJJaz`）通过；确认 APK 含新插画启动图标/标识、`REQUEST_INSTALL_PACKAGES`、`UpdateFileProvider`、`api/mobile/update` 和更新下载校验代码。个人构建默认指向既有 HTTPS Funnel，通用源码默认留空。电脑端 OTA 仓库已发布该个人签名包并验证清单/大小/SHA/下载字节。另用同一正式发布证书构建了**通用公开发行 APK**：`android-build-info.json` 明确 `defaultServerConfigured=false`，`aapt2 dump resources` 的 `default_server_url` 为 `""`，解压扫描所有条目无个人域名、模型目录、用户名或密钥路径；通用 APK SHA-256 为 `13ee3c1f72fbbee55d7ca10764a74e30277d2368cb5d2f828c697e33f82f3869`。**未在安卓真机或模拟器上安装运行**：本机无连接设备且虚拟化未启用，自动更新从提示到系统安装器确认再到登录态保留的完整流程、触控/WebView/厂商 ROM/蜂窝网络实测仍缺。
 - 自动更新边界：Android 不允许普通应用静默覆盖安装。App 每次启动/恢复使用（连接服务器后）以 30 秒节流检查电脑端 `/api/mobile/update`；仅当 `versionCode` 更大、包名一致且大小/SHA 格式正确才提示“立即更新/稍后/忽略此版本”。下载限制 100MB，严格校对长度与 SHA-256，通过只读私有 FileProvider 交给系统安装器；需用户在 Android 设置中允许安装未知应用并再次在系统界面确认。网络失败/校验失败/取消安装不影响旧版本。v0.1.0 壳不含更新器，需最后手动安装一次 v0.1.1；之后配套版本可通过此机制升级。必须保留同一签名密钥，否则 Android 拒绝升级。
-- 浏览器 E2E 34 项（含本轮新图标母图注入后的复测）全部通过；验证了手机浅/深色与电脑控制台的新水蓝配色和品牌头像加载、无 CSP/脚本错误。
+- 浏览器 E2E 36 项（含新图标母图注入后的复测）全部通过；验证了手机浅/深色与电脑控制台的新水蓝配色和品牌头像加载、无 CSP/脚本错误。
+- 通用公开发行包审计：Windows 安装包在当前通用源码上重建，并内置上述**去个人化通用 APK**（不是维护者个人 APK）；扫描暂存应用全部文本文件无个人 Funnel、模型路径、QQ 邮箱或本机数据目录残留，应用资源中不存在真实数据库、密钥、管理员令牌或 `model-services.json`；内置 APK 与通用构建信息 SHA-256 一致，`mobile/release.json` 标明 `desktopVersion=0.1.0`、`versionName=0.1.1`、`versionCode=2`，可供其他自托管电脑自动发布给其配套通用手机端。Windows 安装包未做 Authenticode 代码签名。
 - 未验证/未包含：Android 真机运行与兼容性、真实手机蜂窝网络实际体验、真实模型特定表现、iOS IPA、离线端侧推理、备份恢复导入、数据库整体加密、账户停用/恢复 UI（已实现的是永久删除）、并发配额。
 
 ## 12. 路线图与部署边界
 
-1. **GitHub 发布**：网络恢复后创建 `JJJJJJJJaz/fufu-local-ai` 并推送通用项目。
+1. **GitHub 发布（已完成）**：公开仓库 `JJJJJJJJaz/fufu-local-ai` 已创建并推送全部八个提交，`main` 跟踪 `origin/main`；通用 Windows/Android 安装包发布在 GitHub Releases `v0.1.0`（Android 壳版本 `0.1.1` / versionCode 2），资产附 `SHA256SUMS.txt`。个人化安装包、签名私钥与真实数据不放进公共仓库或 Releases。
 2. **Windows 桌面软件与电脑端安装包（v0.1.0 首版已实现）**：Electron 34.5.8 托盘壳 + 随包 Node.js 26.13.0 网关 + C# WinForms 单文件安装向导/卸载器 + 本地模型自动启动监督器。已含托盘打开控制台、外部/自启网关识别、启动时自动检查/拉起配置的本地模型并等待健康、模型已运行复用、失败提示与托盘重试、退出仅回收自己拉起的模型、可选开机自启与阻止睡眠、重启由壳管理的网关、数据目录选择（环境变量/launcher.json/便携同级 data/默认用户数据目录）。后续：代码签名、自动更新与升级迁移、图形化首次配置引导及模型启动配置编辑器、更完整的可访问性/多语言。桌面壳不得绕过账户、许可、首用声明与非商业限制。
 3. **Android APK（v0.1.1 已构建签名并内置应用更新，待真机验证）**：原生 Java WebView，首次配置服务器地址并持久化；支持预置默认地址的定制构建、同一主机导航、外部链接交系统、连接/TLS错误原生重试、后台保留登录态。电脑端可由发布脚本或随桌面安装包内置 APK 自动发布配套版本，App 启动/恢复时检查、下载校验并经系统安装器用户确认升级。后续：真机端到端验证更新与各 ROM 授权差异、必要时原生文件选择/通知、签名密钥长期备份、商店上架前政策与素材授权评估。
 4. 后续：更多模型适配、可选数据库/导出加密；备份恢复此前用户表示可忽略、未排期。
@@ -183,4 +184,4 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 
 ---
 
-最后更新：2026-12-26 · 芙芙 `v0.1.0`（含 Windows 桌面启动器/安装包、本地模型自动启动、Android APK、统一插画图标与账户永久删除） · Copyright © 2026 JJJJJJJJaz. All rights reserved.
+最后更新：2026-12-26 · 芙芙 `v0.1.0` 通用公开发行（Windows 桌面安装包、Android 配套 APK 与 GitHub Releases；含本地模型自动启动、统一插画图标与账户永久删除） · Copyright © 2026 JJJJJJJJaz. All rights reserved.
