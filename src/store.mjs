@@ -292,7 +292,8 @@ export class Store {
   }
   pruneGenerationJobs({ now = Date.now(), retentionMs = 7 * 24 * 60 * 60_000 } = {}) {
     const cutoff = now - Math.max(60_000, retentionMs);
-    const old = this.db.prepare("SELECT id FROM generation_jobs WHERE status <> 'running' AND message_id IS NOT NULL AND completed_at IS NOT NULL AND completed_at < ?").all(cutoff);
+    // 所有已登记终态都按 completed_at 过期清理，包括首次快照前中断、没有 message_id 的 interrupted/failed 行；running 永不清理。
+    const old = this.db.prepare("SELECT id FROM generation_jobs WHERE status <> 'running' AND completed_at IS NOT NULL AND completed_at < ?").all(cutoff);
     if (!old.length) return 0;
     const delChunks = this.db.prepare('DELETE FROM generation_chunks WHERE job_id = ?'); const delJob = this.db.prepare("DELETE FROM generation_jobs WHERE id = ? AND status <> 'running'");
     this.db.exec('BEGIN IMMEDIATE'); try { for (const j of old) { delChunks.run(j.id); delJob.run(j.id); } this.db.exec('COMMIT'); } catch (err) { try { this.db.exec('ROLLBACK'); } catch {} throw err; } return old.length;

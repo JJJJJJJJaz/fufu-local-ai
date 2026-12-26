@@ -11,7 +11,7 @@ const LS = {
   hidden: 'jinshan.hidden.v1',
   settings: 'jinshan.settings.v1'
 };
-const VERSION = '0.11.1';
+const VERSION = '0.11.2';
 
 const state = {
   token: localStorage.getItem(LS.token) || '',
@@ -1283,8 +1283,46 @@ async function stopGeneration() {
   }
   try { state.abortCtrl.abort(); } catch { /* ignore */ }
 }
-/** 手机回到前台：若连接曾在后台断开，服务器仍可能在生成。轮询只读会话状态，完成后一次同步完整回答。 */
-async function resumeBackgroundGeneration() {
+/** v0.11.2：启动、回前台、online、pageshow 或断线后，从服务端持久快照恢复部分回答；隐藏时停止轮询。 */
+let generationSnapshotTimer = null;
+async function reconcileGenerationSnapshot() {
+  if (generationSnapshotTimer) { clearTimeout(generationSnapshotTimer); generationSnapshotTimer = null; }
+  if (!state.token || !state.booted || document.hidden) return;
+  const conv = getActive();
+  if (!conv || !conv.id || conv.id.startsWith('local_') || !Array.isArray(conv.messages)) return;
+  const id = conv.id;
+  const schedule = (ms) => { if (generationSnapshotTimer) clearTimeout(generationSnapshotTimer); generationSnapshotTimer = setTimeout(() => { reconcileGenerationSnapshot(); }, ms); };
+  try {
+    const data = await api(`/api/conversations/${encodeURIComponent(id)}/generation`);
+    if (!state.token || document.hidden || state.activeId !== id) return;
+    const gen = data.generation;
+    if (!gen) { if (conv._snapshotPending) { conv._snapshotPending = false; await syncConversation(id); } return; }
+    if (gen.status === 'running') {
+      if (state.isStreaming && state.streamingConvId === id) return;
+      conv._snapshotPending = true;
+      let tail = conv.messages[conv.messages.length - 1];
+      if (!tail || tail.role !== 'assistant' || !tail._snapshot) { tail = { role: 'assistant', content: '', reasoning: '', pending: true, modelId: gen.modelId || conv.modelId, createdAt: gen.createdAt, _snapshot: true }; conv.messages.push(tail); }
+      tail.content = gen.content || ''; tail.reasoning = gen.reasoning || ''; tail.pending = true; tail.aborted = false; tail.errorCode = null; tail.errorMessage = null;
+      renderMessages(); renderStats(); updateSendState(); saveCache(); schedule(1200); return;
+    }
+    if (gen.status === 'interrupted') {
+      if (gen.messageId) { conv._snapshotPending = false; await syncConversation(id); showToast('主机已重启，已保留中断前保存的部分回答，可重新生成', { duration: 3600 }); return; }
+      let tail = conv.messages[conv.messages.length - 1];
+      if (!tail || tail.role !== 'assistant' || tail.errorCode !== 'host_restarted') { tail = { role: 'assistant', content: '', reasoning: '', pending: false, createdAt: gen.completedAt || Date.now(), aborted: true, finishReason: 'interrupted', errorCode: 'host_restarted', errorMessage: '上次回答在保存内容前被主机重启中断，没有可恢复的正文，可重新生成。', _snapshot: true }; conv.messages.push(tail); }
+      renderMessages(); renderStats(); updateSendState(); saveCache(); return;
+    }
+    if (['completed', 'aborted', 'failed'].includes(gen.status)) {
+      if (conv._snapshotPending || gen.messageId) { conv._snapshotPending = false; await syncConversation(id); }
+      if (gen.status === 'completed' && state.activeId === id) showToast('后台回答已完成，已同步到手机');
+      return;
+    }
+  } catch (err) {
+    if (['auth_failed', 'auth_required', 'device_auth_failed', 'device_auth_required'].includes(err?.code)) { authLost(); return; }
+    schedule(3000);
+  }
+}
+async function resumeBackgroundGeneration() { await reconcileGenerationSnapshot(); }
+async function resumeBackgroundGenerationLegacy() {
   if (state.isStreaming) return;
   const conv = getActive(); if (!conv || !conv.id || conv.id.startsWith('local_') || !Array.isArray(conv.messages)) return;
   const last = conv.messages[conv.messages.length - 1];
@@ -1969,8 +2007,10 @@ function bindEvents() {
   });
   els.toastAction.addEventListener('click', hideToast);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && state.token && !state.isStreaming && state.booted) { refreshHealth({ manual: false }); resumeBackgroundGeneration(); }
+    if (!document.hidden && state.token && state.booted) { refreshHealth({ manual: false }); reconcileGenerationSnapshot(); }
   });
+  window.addEventListener('online', () => { if (state.token && state.booted) reconcileGenerationSnapshot(); });
+  window.addEventListener('pageshow', () => { if (state.token && state.booted) reconcileGenerationSnapshot(); });
   setInterval(() => {
     if (!document.hidden && state.token && !state.isStreaming && state.booted) refreshHealth({ manual: false });
   }, 30_000);
@@ -2018,6 +2058,7 @@ async function boot() {
     showApp();
     state.booted = true;
     await loadConversationsFromServer();
+    await reconcileGenerationSnapshot();
   } catch (err) {
     if (['auth_failed', 'auth_required', 'device_auth_required', 'device_auth_failed', 'admin_trusted_device_required'].includes(err?.code)) {
       authLost();

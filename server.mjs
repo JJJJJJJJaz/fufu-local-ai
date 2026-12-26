@@ -975,6 +975,8 @@ export function createGateway(options = {}) {
     res.on('close', onClose);
     const generationEntry = { id: generationJobId, backgroundMode, abort: () => { stopRequested = true; if (activeAbort) { try { activeAbort.abort(); } catch { /* ignore */ } } } };
     activeGenerations.set(conv.id, generationEntry);
+    let generationFinalized = false;
+    try {
     sse({ type: 'meta', conversationId: conv.id, title: conv.title, userMessage: publicMessage(userMessage), model: config.toPublic(model) });
 
     const apiKey = config.resolveApiKey(model);
@@ -1144,7 +1146,7 @@ export function createGateway(options = {}) {
         aborted: outcome === 'aborted', errorCode, errorMessage, usage
       });
       store.finishGenerationJob(generationJobId, { status: jobFinalStatus, finishReason: outcome, errorCode, errorMessage, messageId: assistantId, now: completedAt });
-      store.db.exec('COMMIT');
+      store.db.exec('COMMIT'); generationFinalized = true;
     } catch (finalizeErr) { try { store.db.exec('ROLLBACK'); } catch { /* ignore */ } logError('[fufu] finalize generation failed:', finalizeErr?.message || finalizeErr); throw finalizeErr; }
     completedSinceMaintenance++;
     if (completedSinceMaintenance >= Math.max(1, Number(env.FUFU_MAINTENANCE_EVERY_JOBS) || 50)) {
@@ -1179,10 +1181,14 @@ export function createGateway(options = {}) {
         sse({ type: 'error', error: { code: errorCode, message: errorMessage }, message: publicMessage(assistantRow) });
       }
     }
-    res.removeListener('close', onClose);
-    clearInterval(heartbeat);
-    if (activeGenerations.get(conv.id) === generationEntry) activeGenerations.delete(conv.id);
-    if (!res.writableEnded) res.end();
+    } finally {
+      // 外层兜底：即使流式处理/最终事务抛错（磁盘满、SQLite busy等），也释放心跳与内存锁，尽力把残留任务标 failed，避免会话永久409。
+      clearInterval(heartbeat);
+      try { res.removeListener('close', onClose); } catch { /* ignore */ }
+      if (activeGenerations.get(conv.id) === generationEntry) activeGenerations.delete(conv.id);
+      if (!generationFinalized) { try { store.finishGenerationJob(generationJobId, { status: 'failed', errorCode: 'generation_finalize_failed', errorMessage: '生成收尾失败，已释放任务；请检查磁盘或数据库状态后重试。', now: Date.now() }); } catch (cleanupErr) { logError('[fufu] best-effort job cleanup failed:', cleanupErr?.message || cleanupErr); } }
+      if (!res.writableEnded && !res.destroyed) { try { res.end(); } catch { /* ignore */ } }
+    }
   }
 
   // ============================ Admin API (loopback Host + admin token) ============================
