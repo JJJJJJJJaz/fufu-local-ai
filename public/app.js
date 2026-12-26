@@ -10,7 +10,7 @@ const LS = {
   hidden: 'jinshan.hidden.v1',
   settings: 'jinshan.settings.v1'
 };
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 
 const state = {
   token: localStorage.getItem(LS.token) || '',
@@ -332,8 +332,8 @@ function selectedAssistant() {
   return state.assistants.find((a) => a.id === id) || null;
 }
 function assistantDeckHtml(selectedId) {
-  const free = `<button class="assistant-card free ${!selectedId ? 'active' : ''}" type="button" data-assistant="" aria-pressed="${!selectedId}"><span class="assistant-emoji">💬</span><span><strong>自由聊天</strong><small>不附加预设，直接开始</small></span></button>`;
-  return free + state.assistants.map((a) => `<button class="assistant-card accent-${escapeHtml(a.accent || 'aqua')} ${selectedId === a.id ? 'active' : ''}" type="button" data-assistant="${escapeHtml(a.id)}" aria-pressed="${selectedId === a.id}"><span class="assistant-emoji">${escapeHtml(a.emoji)}</span><span><strong>${escapeHtml(a.name)}</strong><small>${escapeHtml(a.tagline)}</small></span></button>`).join('');
+  const free = `<button class="preset-card free ${!selectedId ? 'active' : ''}" type="button" data-assistant="" aria-pressed="${!selectedId}"><span class="assistant-emoji">💬</span><span><strong>自由聊天</strong><small>不附加预设，直接开始</small></span></button>`;
+  return free + state.assistants.map((a) => `<button class="preset-card accent-${escapeHtml(a.accent || 'aqua')} ${selectedId === a.id ? 'active' : ''}" type="button" data-assistant="${escapeHtml(a.id)}" aria-pressed="${selectedId === a.id}"><span class="assistant-emoji">${escapeHtml(a.emoji)}</span><span><strong>${escapeHtml(a.name)}</strong><small>${escapeHtml(a.tagline)}</small></span></button>`).join('');
 }
 function renderAssistantDeck(assistant) {
   if (!els.assistantDeck) return;

@@ -20,16 +20,16 @@ try {
   const addr = await gw.listen(0, '127.0.0.1'); const base = `http://127.0.0.1:${addr.port}`;
   chrome = await launchChrome({ userDataDir: path.join(TMP, `profile-frontend-v03-${Date.now()}`), width: 390, height: 844, mobile: true, dpr: 2, colorScheme: 'light' });
   const ph = makeHelpers(chrome.session); const ev = ph.evaluate;
-  debugState = async () => ev(`(async () => ({ appHidden: document.getElementById('appShell').hidden, deckHidden: document.getElementById('assistantDeck').hidden, cards: document.querySelectorAll('.assistant-card').length, api: await fetch('/api/assistants', { headers: { Authorization: 'Bearer ' + localStorage.getItem('jinshan.token.v1') } }).then(r => r.status + ' ' + r.statusText).catch(e => String(e)), tokenPresent: !!localStorage.getItem('jinshan.token.v1') }))()`);
+  debugState = async () => ev(`(async () => ({ appHidden: document.getElementById('appShell').hidden, deckHidden: document.getElementById('assistantDeck').hidden, cards: document.querySelectorAll('.preset-card').length, api: await fetch('/api/assistants', { headers: { Authorization: 'Bearer ' + localStorage.getItem('jinshan.token.v1') } }).then(r => r.status + ' ' + r.statusText).catch(e => String(e)), tokenPresent: !!localStorage.getItem('jinshan.token.v1') }))()`);
   async function setInput(id, value, proto = 'HTMLInputElement') { await ev(`(() => { const el = document.getElementById(${JSON.stringify(id)}); const setter = Object.getOwnPropertyDescriptor(window.${proto}.prototype, 'value').set; setter.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event('input', { bubbles: true })); })()`); }
   await ph.navigate(base + '/');
   await ph.waitFor(`!!document.getElementById('firstRunNotice')`, { label: 'notice shown' }); await ev(`document.querySelector('.first-run-accept').click()`);
   await ph.waitFor(`!document.getElementById('authView').hidden`, { label: 'login ready' });
   await setInput('authUsername', 'admin'); await setInput('authPassword', 'admin123456'); await setInput('authDeviceName', '前端升级测试手机');
   await ev(`document.getElementById('authForm').requestSubmit()`);
-  await ph.waitFor(`!document.getElementById('appShell').hidden && !document.getElementById('assistantDeck').hidden && document.querySelectorAll('.assistant-card').length === 7`, { timeout: 15000, label: 'welcome assistant deck loaded' });
+  await ph.waitFor(`!document.getElementById('appShell').hidden && !document.getElementById('assistantDeck').hidden && document.querySelectorAll('.preset-card').length === 7`, { timeout: 15000, label: 'welcome assistant deck loaded' });
   assert.match(await ev(`document.getElementById('privacyText').textContent`), /仅在本机处理/);
-  assert.equal(await ev(`document.querySelector('.assistant-card.active')?.dataset.assistant`), '', '默认自由聊天');
+  assert.equal(await ev(`document.querySelector('.preset-card.active')?.dataset.assistant`), '', '默认自由聊天');
   await ph.screenshot(path.join(SHOTS, '40-phone-welcome-assistants.png'));
   step('欢迎页加载自由聊天 + 6 个内置助手卡片，默认不注入预设且本地模型显示仅在本机处理');
 
@@ -41,11 +41,17 @@ try {
   await ph.waitFor(`!!document.querySelector('.msg.assistant .msg-action.retry') && !document.getElementById('sendBtn').classList.contains('streaming')`, { timeout: 16000, label: 'assistant reply done' });
   const sent = mock.state.requests.at(-1).body.messages;
   assert.equal(sent[0].role, 'system'); assert.match(sent[0].content, /中文写作编辑/); assert.ok(sent.some((m) => m.role === 'user' && m.content === prompt));
+  const bubble = await ev(`(() => { const msg = document.querySelector('.msg.assistant'); const card = msg.querySelector('.assistant-card'); const ans = card.querySelector('.answer'); const meta = card.querySelector('.msg-meta'); const r = card.getBoundingClientRect(), mr = msg.getBoundingClientRect(), ar = ans.getBoundingClientRect(), tr = meta.getBoundingClientRect(); return { display: getComputedStyle(card).display, widthRatio: r.width / mr.width, answerRatio: ar.width / r.width, metaBelow: tr.top >= ar.bottom - 1, metaWidthRatio: tr.width / r.width, metaText: meta.textContent }; })()`);
+  assert.equal(bubble.display, 'block', '回复气泡必须是全宽块级容器，不能继承欢迎助手横排 flex');
+  assert.ok(bubble.widthRatio > 0.8, `手机回复气泡应占满除头像外可用宽度，实际比例 ${bubble.widthRatio}`);
+  assert.ok(bubble.answerRatio > 0.85, '正文应占据气泡内部整行');
+  assert.equal(bubble.metaBelow, true, 'token/耗时/复制/重试应位于正文下方');
+  assert.ok(bubble.metaWidthRatio > 0.85 && bubble.metaText.includes('tokens') && bubble.metaText.includes('复制'), '底部元数据栏应包含 token 统计和复制操作');
   const token = await ev(`localStorage.getItem('jinshan.token.v1')`);
   let convs = await fetch(base + '/api/conversations', { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json()).then((d) => d.conversations);
   assert.equal(convs.length, 1); assert.equal(convs[0].assistantId, 'writer');
   await ph.screenshot(path.join(SHOTS, '41-phone-assistant-writer.png'));
-  step('选择写作助手后显示专属开场/建议句，消息实际携带服务端内置 system prompt，会话持久保存 assistantId');
+  step('选择写作助手后显示专属开场/建议句，正文全宽不挤右栏、token/耗时/复制位于回复底部，消息实际携带服务端 system prompt 并持久保存 assistantId');
 
   await ev(`document.getElementById('menuBtn').click()`);
   await ph.waitFor(`document.getElementById('drawer').classList.contains('open') && document.querySelectorAll('.history-item').length === 1`, { label: 'history opens' });
@@ -76,7 +82,7 @@ try {
   step('归档从活动列表隐藏并保留数据，可在“已归档”恢复且不丢失置顶/助手信息');
 
   await ev(`document.getElementById('drawerNewBtn').click()`);
-  await ph.waitFor(`!document.getElementById('welcome').hidden && !document.getElementById('drawer').classList.contains('open') && document.querySelector('.assistant-card.active')?.dataset.assistant === ''`, { label: 'new chat resets preset' });
+  await ph.waitFor(`!document.getElementById('welcome').hidden && !document.getElementById('drawer').classList.contains('open') && document.querySelector('.preset-card.active')?.dataset.assistant === ''`, { label: 'new chat resets preset' });
   await ev(`document.getElementById('modelChip').click()`); await ph.waitFor(`!document.getElementById('modelSheet').hidden && document.querySelectorAll('#modelList .model-item').length === 2`, { label: 'models listed' });
   await ev(`document.querySelector('#modelList [data-model-id]:not(.selected)').click()`);
   await ph.waitFor(`document.getElementById('privacyText').textContent === '消息将发送至第三方' && document.getElementById('privacyNote').classList.contains('third-party')`, { timeout: 8000, label: 'thirdparty privacy label' });
