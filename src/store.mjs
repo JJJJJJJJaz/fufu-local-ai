@@ -9,7 +9,7 @@ function parseJson(value) {
   try { return JSON.parse(value); } catch { return null; }
 }
 
-export const SUPPORTED_SCHEMA_VERSION = 5;
+export const SUPPORTED_SCHEMA_VERSION = 6;
 export class Store {
   constructor(dataDir, options = {}) {
     fs.mkdirSync(dataDir, { recursive: true });
@@ -44,7 +44,8 @@ export class Store {
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (3, strftime('%s','now') * 1000);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (4, strftime('%s','now') * 1000);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (5, strftime('%s','now') * 1000);
-      PRAGMA user_version = 5;`);
+      INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (6, strftime('%s','now') * 1000);
+      PRAGMA user_version = 6;`);
     // v0.12 本地工作树 schema3 已存在 usage_daily；补充“估算用量”列，不丢已有账本。
     if (!this.db.prepare('PRAGMA table_info(usage_daily)').all().some((c) => c.name === 'estimated_tokens')) this.db.exec('ALTER TABLE usage_daily ADD COLUMN estimated_tokens INTEGER NOT NULL DEFAULT 0');
     const jobCols = new Set(this.db.prepare('PRAGMA table_info(generation_jobs)').all().map((c) => c.name));
@@ -221,6 +222,7 @@ export class Store {
     }
     // v0.3 前端会话管理：置顶、归档与助手预设。旧数据库无损补列。
     const managedConvCols = new Set(this.db.prepare('PRAGMA table_info(conversations)').all().map((c) => c.name));
+    if (!managedConvCols.has('memory_revision')) this.db.exec('ALTER TABLE conversations ADD COLUMN memory_revision INTEGER NOT NULL DEFAULT 0');
     for (const [name, type] of [['pinned_at', 'INTEGER'], ['archived_at', 'INTEGER'], ['assistant_id', "TEXT NOT NULL DEFAULT ''"]]) {
       if (!managedConvCols.has(name)) this.db.exec(`ALTER TABLE conversations ADD COLUMN ${name} ${type}`);
     }
@@ -682,7 +684,7 @@ export class Store {
     this.db.prepare(`
       UPDATE conversations SET
         summary = ?, summary_until_id = ?, summary_updated_at = ?, summary_tokens = ?,
-        compressed_count = compressed_count + ?,
+        compressed_count = compressed_count + ?, memory_revision = memory_revision + 1,
         compression_calls = compression_calls + 1,
         compression_prompt_tokens = compression_prompt_tokens + ?,
         compression_completion_tokens = compression_completion_tokens + ?,
@@ -697,12 +699,13 @@ export class Store {
     );
   }
   /** 管理员编辑当前会话记忆：只改摘要背景，原始消息与累计压缩统计不动。 */
-  setConversationMemory(id, { summary, summaryTokens, now }) {
-    return this.db.prepare('UPDATE conversations SET summary = ?, summary_tokens = ?, summary_updated_at = ?, updated_at = ? WHERE id = ?').run(summary, summaryTokens, now, now, id).changes > 0;
+  setConversationMemory(id, { summary, summaryTokens, now, expectedRevision = null }) {
+    if (expectedRevision === null || expectedRevision === undefined) return this.db.prepare('UPDATE conversations SET summary = ?, summary_tokens = ?, summary_updated_at = ?, updated_at = ?, memory_revision = memory_revision + 1 WHERE id = ?').run(summary, summaryTokens, now, now, id).changes > 0;
+    return this.db.prepare('UPDATE conversations SET summary = ?, summary_tokens = ?, summary_updated_at = ?, updated_at = ?, memory_revision = memory_revision + 1 WHERE id = ? AND memory_revision = ?').run(summary, summaryTokens, now, now, id, Number(expectedRevision)).changes > 0;
   }
   /** 清除摘要后 until_id 归零，下一轮重新使用全部原始消息；达到压缩阈值时再自动整理。 */
   clearConversationMemory(id, { now }) {
-    return this.db.prepare("UPDATE conversations SET summary = '', summary_until_id = 0, summary_tokens = 0, summary_updated_at = ?, compressed_count = 0, updated_at = ? WHERE id = ?").run(now, now, id).changes > 0;
+    return this.db.prepare("UPDATE conversations SET summary = '', summary_until_id = 0, summary_tokens = 0, summary_updated_at = ?, compressed_count = 0, updated_at = ?, memory_revision = memory_revision + 1 WHERE id = ?").run(now, now, id).changes > 0;
   }
 
   deleteConversation(id) {
@@ -875,6 +878,7 @@ export function publicConversation(row) {
     compressedCount: Number(row.compressed_count || 0),
     compression
   };
+  memory.revision = Number(row.memory_revision || 0);
   return {
     id: row.id,
     accountId: row.account_id || null,

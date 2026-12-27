@@ -920,7 +920,7 @@ function createGatewayInner(options = {}) {
       const now = Date.now(); let action; let nextSummary = incomingMemoryBody ? incomingMemoryBody.summary.trim() : ''; let oldSummary = conv.summary || '';
       if (method === 'POST') {
         if (nextSummary.length > 32000) throw new HttpError(413, 'memory_summary_too_long', '摘要过长，请控制在 32000 字符以内。');
-        if (nextSummary) { store.setConversationMemory(conv.id, { summary: nextSummary, summaryTokens: estimateTokens(nextSummary), now }); action = 'conversation.memory.edited'; }
+        if (nextSummary) { const expectedRevision = typeof incomingMemoryBody.expectedRevision === 'number' && Number.isInteger(incomingMemoryBody.expectedRevision) ? incomingMemoryBody.expectedRevision : null; const updatedMemory = store.setConversationMemory(conv.id, { summary: nextSummary, summaryTokens: estimateTokens(nextSummary), now, expectedRevision }); if (!updatedMemory && expectedRevision !== null) throw new HttpError(409, 'memory_conflict', '摘要在你编辑期间已被其他操作更新；你的修改尚未保存，请取消并重新打开后再编辑。'); action = 'conversation.memory.edited'; }
         else { store.clearConversationMemory(conv.id, { now }); action = 'conversation.memory.cleared'; }
       } else {
         store.clearConversationMemory(conv.id, { now }); action = 'conversation.memory.cleared';
@@ -1846,6 +1846,7 @@ function createGatewayInner(options = {}) {
   const server = http.createServer((req, res) => {
     handleRequest(req, res).catch((err) => {
       if (res.headersSent) {
+        logError('[jinshan] streaming request failed:', err?.stack || err);
         if (!res.writableEnded) res.end();
         return;
       }
