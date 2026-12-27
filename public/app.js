@@ -419,9 +419,9 @@ function renderChrome() {
   els.settingsModels.textContent = state.models.length ? `${state.models.length} 个` : '未启用';
   els.settingsVersion.textContent = 'v' + (state.server?.version || VERSION);
   const assistant = selectedAssistant();
-  els.greeting.textContent = '欢迎回来，想从哪里开始？';
+  els.greeting.innerHTML = assistant ? `${escapeHtml(assistant.emoji)} ${escapeHtml(assistant.name)}<br><em>${escapeHtml(assistant.tagline)}</em>` : '欢迎回来，想从哪里开始？';
   els.welcomeLead.textContent = assistant ? assistant.opening : DEFAULT_WELCOME_LEAD;
-  els.input.placeholder = '给芙芙发消息…';
+  els.input.placeholder = assistant ? `给${assistant.name}发消息…` : '给芙芙发消息…';
   if (els.assistantChip) {
     els.assistantChip.hidden = !assistant || !!getActive();
     els.assistantChip.innerHTML = assistant ? `${escapeHtml(assistant.emoji)} ${escapeHtml(assistant.name)}` : '';
