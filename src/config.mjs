@@ -218,6 +218,7 @@ export class ConfigStore {
       contextWindow: Number(model.contextWindow) || 32768,
       maxTokens: Number(model.maxTokens) || 16384,
       reasoning: model.reasoning !== false,
+      thinkingControl: model.thinkingControl || '',
       autoCompress: model.autoCompress !== false,
       compressThreshold: Number(model.compressThreshold) || 0.65,
       isDefault: !!model.isDefault,
@@ -252,6 +253,7 @@ export class ConfigStore {
     const enabled = input.enabled === undefined ? (existing ? !!existing.enabled : true) : !!input.enabled;
     const isDefault = input.isDefault === undefined ? (existing ? !!existing.isDefault : false) : !!input.isDefault;
     const reasoning = input.reasoning === undefined ? (existing ? existing.reasoning !== false : true) : !!input.reasoning;
+    const thinkingControl = input.thinkingControl === undefined ? (existing?.thinkingControl || '') : String(input.thinkingControl || ''); if (!['', 'enable_thinking', 'reasoning_effort'].includes(thinkingControl)) throw new Error('thinkingControl 仅支持空、enable_thinking 或 reasoning_effort');
     const streamOptions = input.streamOptions === undefined ? (existing ? existing.streamOptions !== false : true) : !!input.streamOptions;
     const autoCompress = input.autoCompress === undefined ? (existing ? existing.autoCompress !== false : true) : !!input.autoCompress;
     const compressThreshold = clampNumber(input.compressThreshold ?? existing?.compressThreshold, 0.65, 0.3, 0.9);
@@ -261,7 +263,7 @@ export class ConfigStore {
     let apiKey = existing?.apiKey || '';
     if (typeof input.apiKey === 'string' && input.apiKey.trim()) apiKey = input.apiKey.trim();
     if (input.clearApiKey === true) apiKey = '';
-    return { name, baseUrl, model: modelName, kind, contextWindow, maxTokens, temperature, topP, enabled, isDefault, reasoning, streamOptions, autoCompress, compressThreshold, compressRecentTokens, summaryMaxTokens, apiKeyEnv, apiKey };
+    return { name, baseUrl, model: modelName, kind, contextWindow, maxTokens, temperature, topP, enabled, isDefault, reasoning, thinkingControl, streamOptions, autoCompress, compressThreshold, compressRecentTokens, summaryMaxTokens, apiKeyEnv, apiKey };
   }
 
   addModel(input) {

@@ -146,6 +146,11 @@ export async function* streamCompletion({ model, apiKey, messages, signal }) {
   if (Number.isFinite(Number(model.temperature))) payload.temperature = Number(model.temperature);
   if (Number.isFinite(Number(model.topP))) payload.top_p = Number(model.topP);
   if (Number.isFinite(Number(model.maxTokens)) && Number(model.maxTokens) > 0) payload.max_tokens = Number(model.maxTokens);
+  // 深度思考仅在管理员为模型明确声明控制协议后发送；不根据模型名称猜测，也不把 reasoning 展示能力当作可控开关。
+  if (model.thinkingControl && typeof model.thinkingEnabled === 'boolean') {
+    if (model.thinkingControl === 'enable_thinking') payload.chat_template_kwargs = { ...(payload.chat_template_kwargs || {}), enable_thinking: model.thinkingEnabled };
+    else if (model.thinkingControl === 'reasoning_effort') payload.reasoning_effort = model.thinkingEnabled ? 'high' : 'none';
+  }
 
   const headers = { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;

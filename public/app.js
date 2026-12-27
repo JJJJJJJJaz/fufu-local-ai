@@ -14,6 +14,7 @@ const LS = {
 const VERSION = '0.12.3';
 
 const state = {
+  thinkingDeep: false,
   token: localStorage.getItem(LS.token) || '',
   account: readJSON(localStorage.getItem(LS.account), null),
   device: readJSON(localStorage.getItem(LS.device), null),
@@ -991,6 +992,7 @@ function autoResize() {
   els.input.style.height = Math.max(38, Math.min(els.input.scrollHeight, 132)) + 'px';
 }
 function updateSendState() {
+  { const tb = document.getElementById('thinkingToggle'); const m = activeModel(); if (tb) { const supported = !!m?.thinkingControl; tb.hidden = !supported; tb.classList.toggle('active', state.thinkingDeep && supported); tb.setAttribute('aria-pressed', state.thinkingDeep && supported ? 'true' : 'false'); } }
   const hasText = els.input.value.trim().length > 0;
   const model = activeModel();
   els.sendBtn.classList.toggle('streaming', state.isStreaming);
@@ -1289,7 +1291,7 @@ async function sendCurrent() {
   els.input.value = '';
   autoResize();
   state.nearBottom = true;
-  await streamAssistant(conv, assistant, { conversationId: conv.id.startsWith('local_') ? undefined : conv.id, message: text, modelId: model.id, assistantId: conv.assistantId || undefined });
+  await streamAssistant(conv, assistant, { conversationId: conv.id.startsWith('local_') ? undefined : conv.id, message: text, modelId: model.id, assistantId: conv.assistantId || undefined, ...(model.thinkingControl ? { thinking: state.thinkingDeep } : {}) });
 }
 async function stopGeneration() {
   if (!state.isStreaming || !state.abortCtrl) return;
@@ -1398,7 +1400,7 @@ async function retryAssistant(index) {
   const assistant = { role: 'assistant', content: '', reasoning: '', pending: true, modelId: model.id, createdAt: Date.now() };
   conv.messages.push(assistant);
   const isLocal = conv.id.startsWith('local_');
-  const payload = isLocal ? { message: prev.content, modelId: model.id, assistantId: conv.assistantId || undefined } : { conversationId: conv.id, regenerate: true, modelId: model.id };
+  const payload = isLocal ? { message: prev.content, modelId: model.id, assistantId: conv.assistantId || undefined } : { conversationId: conv.id, regenerate: true, modelId: model.id, ...(model.thinkingControl ? { thinking: state.thinkingDeep } : {}) };
   await streamAssistant(conv, assistant, payload);
 }
 
@@ -2112,3 +2114,5 @@ boot();
 // 摘要编辑弹层：独立控件，不依赖单行 window.prompt；关闭时保留未保存文本直到用户确认。
 for (const [id, event, handler] of [['memoryEditorInput', 'input', updateMemoryEditor], ['memoryEditorText', 'input', updateMemoryEditor], ['memoryEditorReset', 'click', () => { const n = memoryEditorNodes(); n.input.value = memoryEditorInitial; setMemoryEditorError(''); updateMemoryEditor(); n.input.focus(); }], ['memoryEditorCancel', 'click', () => closeMemoryEditor(false)], ['memoryEditorClose', 'click', () => closeMemoryEditor(false)], ['memoryEditorOverlay', 'click', () => closeMemoryEditor(false)], ['memoryEditorSave', 'click', saveMemoryEditor]]) { const el = document.getElementById(id); if (el) el.addEventListener(event, handler); }
 document.addEventListener('keydown', (event) => { if (event.key !== 'Escape') return; const n = memoryEditorNodes(); if (!n.dialog || n.dialog.hidden) return; event.preventDefault(); closeMemoryEditor(false); });
+
+document.getElementById('thinkingToggle')?.addEventListener('click', () => { const model = activeModel(); if (!model?.thinkingControl) return; state.thinkingDeep = !state.thinkingDeep; updateSendState(); try { showToast(state.thinkingDeep ? '深度思考已开启：本轮按模型配置的强思考参数请求，可能更慢并消耗更多 tokens' : '深度思考已关闭：本轮使用默认思考参数'); } catch { /* ignore */ } });

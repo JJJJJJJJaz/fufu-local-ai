@@ -1053,3 +1053,7 @@ svg { display: block; }
 .memory-editor-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 14px; padding-bottom: env(safe-area-inset-bottom); }
 .memory-editor-buttons button[disabled] { opacity: .55; cursor: not-allowed; }
 @media (prefers-color-scheme: dark) { .memory-editor-text { background: rgba(255,255,255,.05); color: inherit; } }
+
+.thinking-toggle { flex: none; align-self: flex-end; min-height: 34px; margin: 3px 0 3px 4px; padding: 0 11px; border-radius: 999px; border: 1px solid rgba(46,125,112,.35); background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.thinking-toggle.active { background: var(--moss, #2e7d70); color: #fff; border-color: transparent; font-weight: 600; }
+.thinking-toggle[hidden] { display: none; }

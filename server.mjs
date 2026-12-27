@@ -1249,7 +1249,9 @@ function createGatewayInner(options = {}) {
     }
 
     const dynamicMaxTokens = computeDynamicMaxTokens({ model, outboundMessages, contextWindow });
-    const requestModel = { ...model, maxTokens: memberOutputCap === null ? dynamicMaxTokens : Math.max(1, Math.min(dynamicMaxTokens, memberOutputCap)) };
+    if (body.thinking === true && !model.thinkingControl) throw new HttpError(400, 'model_thinking_unsupported', '当前模型没有配置深度思考控制协议，不能假装开启；请选择支持控制的模型或在电脑端为模型明确设置 thinkingControl。');
+    const thinkingEnabled = !!model.thinkingControl && body.thinking === true;
+    const requestModel = { ...model, maxTokens: memberOutputCap === null ? dynamicMaxTokens : Math.max(1, Math.min(dynamicMaxTokens, memberOutputCap)), thinkingEnabled };
     const started = performance.now();
     let content = '';
     let reasoning = '';
