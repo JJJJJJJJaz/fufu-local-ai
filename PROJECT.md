@@ -218,3 +218,5 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 - v0.12.2：紧急安全补丁，proper-lockfile提前原子实例锁与异常释放、真实双进程验证；schema5 job租约、schema6摘要revision CAS与慢请求生成并发测试、textarea治理弹层；Docker/CI npm ci与typecheck、SBOM/soak、Windows打包锁依赖。仍在发布时CI全绿后同步个人。
 
 - v0.12.3：job最终化fencing/DELETE CAS/timer/心跳校验；默认关闭后台空闲预整理+CAS+让路+静默失败及3专项；上游首token前重试、成员额度边缘动态收紧、HTTP显式超时。未完成项保留。
+
+- v0.12.4：深度思考显式协议选择与管理端表单、手机chip、真实上游参数测试；Strata本机reasoning_effort high/none；联网搜索未做。
