@@ -419,9 +419,9 @@ function renderChrome() {
   els.settingsModels.textContent = state.models.length ? `${state.models.length} 个` : '未启用';
   els.settingsVersion.textContent = 'v' + (state.server?.version || VERSION);
   const assistant = selectedAssistant();
-  els.greeting.innerHTML = assistant ? `${escapeHtml(assistant.emoji)} ${escapeHtml(assistant.name)}<br><em>${escapeHtml(assistant.tagline)}</em>` : `${greetText()}，<br><em>今天想聊点什么？</em>`;
+  els.greeting.textContent = '欢迎回来，想从哪里开始？';
   els.welcomeLead.textContent = assistant ? assistant.opening : DEFAULT_WELCOME_LEAD;
-  els.input.placeholder = assistant ? `给${assistant.name}发消息…` : '给芙芙发消息…';
+  els.input.placeholder = '给芙芙发消息…';
   if (els.assistantChip) {
     els.assistantChip.hidden = !assistant || !!getActive();
     els.assistantChip.innerHTML = assistant ? `${escapeHtml(assistant.emoji)} ${escapeHtml(assistant.name)}` : '';
@@ -569,15 +569,14 @@ function assistantCardBody(msg, index, open = false) {
   if (msg.reasoning) {
     const len = [...msg.reasoning].length;
     const summary = live && !msg.content ? '正在思考…' : (live ? '思考过程' : `已深度思考 · ${len} 字`);
-    parts.push(`<details class="reasoning ${live && !msg.content ? 'reasoning-live' : ''}" ${open ? 'open' : ''}><summary><span class="reasoning-title">${summary}</span>${ICON.chevron}</summary><div class="reasoning-body">${escapeHtml(msg.reasoning)}</div></details>`);
+    const thinkingLive = live && !msg.content;
+    parts.push(`<details class="reasoning ${thinkingLive ? 'reasoning-live' : ''}" ${(open || thinkingLive) ? 'open' : ''}><summary><span class="reasoning-title">${summary}</span>${ICON.chevron}</summary><div class="reasoning-body">${escapeHtml(msg.reasoning)}</div></details>`);
   }
   if (msg.content) {
     parts.push(`<div class="answer ${live ? 'streaming' : ''}">${renderMarkdown(msg.content)}${live ? '<span class="stream-cursor"></span>' : ''}</div>`);
   } else if (live && !msg.reasoning) {
     if (msg.compressionStage === 'start') parts.push('<div class="answer"><span class="memory-working">正在整理较早的对话记忆…</span></div>');
     else parts.push('<div class="answer"><span class="typing-dots" aria-label="正在思考"><i></i><i></i><i></i></span></div>');
-  } else if (live && msg.reasoning) {
-    parts.push('<div class="answer"><span class="typing-dots" aria-label="正在组织回答"><i></i><i></i><i></i></span></div>');
   }
   if (msg.errorMessage && msg.errorCode === 'stream_background') {
     parts.push(`<div class="aborted-note">◌ ${escapeHtml(msg.errorMessage)}</div>`);
@@ -989,7 +988,7 @@ async function selectModel(id) {
 // ============================ 发送 / 流式接收 ============================
 function autoResize() {
   els.input.style.height = 'auto';
-  els.input.style.height = Math.max(38, Math.min(els.input.scrollHeight, 132)) + 'px';
+  els.input.style.height = Math.max(52, Math.min(els.input.scrollHeight, 180)) + 'px';
 }
 function updateSendState() {
   { const tb = document.getElementById('thinkingToggle'); const m = activeModel(); if (tb) { const supported = !!m?.thinkingControl; tb.hidden = !supported; tb.classList.toggle('active', state.thinkingDeep && supported); tb.setAttribute('aria-pressed', state.thinkingDeep && supported ? 'true' : 'false'); } }
@@ -1869,12 +1868,8 @@ function bindEvents() {
   els.historySearch?.addEventListener('input', () => { state.historyQuery = els.historySearch.value; renderHistory(); });
   els.historyArchiveToggle?.addEventListener('click', () => { state.historyArchived = !state.historyArchived; state.historyQuery = ''; renderHistory(); });
   els.input.addEventListener('input', () => { autoResize(); updateSendState(); });
-  els.input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
-      e.preventDefault();
-      if (!state.isStreaming && els.input.value.trim()) els.composerForm.requestSubmit();
-    }
-  });
+  // Enter 保留浏览器默认换行；发送只由右侧圆形发送按钮/明确表单提交触发。
+
   els.composerForm.addEventListener('submit', (e) => {
     e.preventDefault();
     if (state.isStreaming) stopGeneration();
@@ -2116,3 +2111,5 @@ for (const [id, event, handler] of [['memoryEditorInput', 'input', updateMemoryE
 document.addEventListener('keydown', (event) => { if (event.key !== 'Escape') return; const n = memoryEditorNodes(); if (!n.dialog || n.dialog.hidden) return; event.preventDefault(); closeMemoryEditor(false); });
 
 document.getElementById('thinkingToggle')?.addEventListener('click', () => { const model = activeModel(); if (!model?.thinkingControl) return; state.thinkingDeep = !state.thinkingDeep; updateSendState(); try { showToast(state.thinkingDeep ? '深度思考已开启：本轮按模型配置的强思考参数请求，可能更慢并消耗更多 tokens' : '深度思考已关闭：本轮使用默认思考参数'); } catch { /* ignore */ } });
+
+document.getElementById('searchToggle')?.addEventListener('click', () => { try { showToast('智能搜索位置已预留；联网搜索后端尚未接入，当前不会联网也不会返回伪造来源'); } catch { /* ignore */ } });
