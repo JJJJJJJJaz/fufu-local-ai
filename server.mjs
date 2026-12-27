@@ -260,6 +260,57 @@ function createGatewayInner(options = {}) {
     const deadline = Date.now() + 1500;
     while (Date.now() < deadline) { const live = new Set(activeGenerations.values()); if (!targets.some((entry) => live.has(entry))) return; await new Promise((resolve) => setTimeout(resolve, 15)); }
   }
+  // 默认关闭的后台空闲预整理：只处理同一会话，独立取消控制器；任何新生成立即让路，结果必须通过 memory_revision CAS。
+  const backgroundSummaries = new Map();
+  const idleCompressionEnabled = () => ['1', 'true', 'on'].includes(String(env.FUFU_BACKGROUND_COMPRESS || '').toLowerCase());
+  function cancelBackgroundSummary(convId, reason = 'yield') {
+    const e = backgroundSummaries.get(convId); if (!e) return;
+    if (e.timer) { clearTimeout(e.timer); e.timer = null; }
+    if (reason === 'yield') e.yielded = true;
+    try { e.controller.abort(); } catch { /* ignore */ }
+  }
+  function scheduleBackgroundSummary(convId) {
+    if (!idleCompressionEnabled() || shuttingDown) return;
+    cancelBackgroundSummary(convId, 'reschedule');
+    const delay = Math.max(100, Number(env.FUFU_IDLE_SUMMARY_DELAY_MS) || 8000);
+    const entry = { controller: new AbortController(), timer: null, yielded: false, running: false, promise: null };
+    backgroundSummaries.set(convId, entry);
+    entry.timer = setTimeout(() => { entry.timer = null; if (shuttingDown || !backgroundSummaries.has(convId) || backgroundSummaries.get(convId) !== entry) return; entry.running = true; entry.promise = runIdleSummary(convId, entry).catch(() => {}).finally(() => { if (backgroundSummaries.get(convId) === entry) backgroundSummaries.delete(convId); }); }, delay); entry.timer.unref?.();
+  }
+  async function runIdleSummary(convId, entry) {
+    try {
+      if (shuttingDown || entry.yielded || activeGenerations.has(convId)) return;
+      const conv = store.getConversation(convId); if (!conv || !conv.account_id) return;
+      const account = store.getAccount(conv.account_id); if (!account) return;
+      // 启用成员软预算时不绕过账本后台扣费：仅对管理员或未启用成员日额度的主机执行自动预整理；手工摘要仍照常。
+      if (account.role !== 'admin' && Number(env.FUFU_MEMBER_DAILY_TOKEN_LIMIT) > 0) return;
+      const model = config.getEnabledModel(conv.model_id) || config.getEnabledModel(); if (!model) return;
+      const opts = memoryOptions(model); if (!opts.autoCompress) return;
+      const rows = validMemoryRows(store.getMessagesAfter(convId, conv.summary_until_id || 0));
+      const split = splitCompressionCandidates(rows, opts); if (!split.compressedRows.length) return;
+      const projected = estimateOutboundTokens(conv.summary || '', validMemoryRows(store.getMessages(convId)));
+      const trigger = computeTriggerTokens({ model, contextWindow: Number(model.contextWindow) || 8192 });
+      if (projected < trigger) return;
+      const revision = Number(conv.memory_revision || 0), untilId = Number(split.compressedRows.at(-1).id);
+      // 独立摘要调用；主生成启动时 controller 被取消；不向SSE发事件。
+      const result = await generateMemorySummary({ model, apiKey: config.resolveApiKey(model), previousSummary: conv.summary || '', rows: split.compressedRows, signal: entry.controller.signal });
+      if (shuttingDown || entry.yielded || activeGenerations.has(convId)) return;
+      let applied = false; const now = Date.now();
+      store.db.exec('BEGIN IMMEDIATE');
+      try {
+        const fresh = store.getConversation(convId);
+        // 结果必须仍基于同一 memory_revision；即使期间出现新消息，untilId只覆盖本次较早范围，不越权吞掉新消息。
+        if (!fresh || Number(fresh.memory_revision || 0) !== revision || activeGenerations.has(convId) || entry.yielded || shuttingDown) { store.db.exec('ROLLBACK'); return; }
+        const stillLast = store.getMessagesAfter(convId, conv.summary_until_id || 0)[split.compressedRows.length - 1];
+        if (!stillLast || Number(stillLast.id) !== untilId) { store.db.exec('ROLLBACK'); return; }
+        store.updateConversationSummary(convId, { summary: result.summary, untilId, summaryTokens: estimateTokens(result.summary), compressedDelta: split.compressedRows.length, usage: result.usage, now }); store.db.exec('COMMIT'); applied = true;
+      } catch (txErr) { try { store.db.exec('ROLLBACK'); } catch { /* ignore */ } throw txErr; }
+      if (applied) { try { store.addEvent({ ts: now, conversationId: convId, type: 'context.compressed.background', level: 'info', message: `空闲后台预整理较早对话 · ${split.compressedRows.length} 条 → 摘要，主回答前无需等待`, data: { untilId, memoryRevisionBefore: revision, memoryRevisionAfter: revision + 1, usage: result.usage, elapsedMs: result.elapsedMs, mode: 'idle-precompress' } }); } catch { /* ignore audit failure */ } }
+    } catch (err) {
+      if (entry.yielded || shuttingDown || err?.code === 'aborted' || err?.name === 'AbortError') return;
+      try { store.addEvent({ ts: Date.now(), conversationId: convId, type: 'context.compression_background_failed', level: 'warn', message: '空闲后台预整理失败；未修改摘要与原文，下一轮主回答沿用已有同步压缩/回退机制', data: { code: err?.code || 'background_compression_failed' } }); } catch { /* ignore */ }
+    }
+  }
   let shuttingDown = false;
   const instanceOwnerId = randomId('instance', 10);
   const jobLeaseMs = Math.max(3000, Number(env.FUFU_JOB_LEASE_MS) || 30000);
@@ -1020,6 +1071,7 @@ function createGatewayInner(options = {}) {
       else if (!allowed.some((m) => m.id === model.id)) model = allowed.find((m) => m.isDefault) || allowed[0];
     }
     if (conv && activeGenerations.has(conv.id)) throw new HttpError(409, 'generation_in_progress', '这段对话正在生成回答，请等待完成或先停止当前任务；不能同时提交两条。');
+    if (conv) cancelBackgroundSummary(conv.id, 'yield');
 
     const generationJobId = randomId('gen', 10); const generationStartedAt = Date.now(); let userMsgId = null;
     // 输入持久化与 running 任务占用同一事务：任何校验/唯一约束失败都回滚，不留孤立用户消息或丢失被重生成的旧回答。
@@ -1333,6 +1385,7 @@ function createGatewayInner(options = {}) {
       if (!generationFinalized) { try { store.finishGenerationJob(generationJobId, { status: 'failed', errorCode: 'generation_finalize_failed', errorMessage: '生成收尾失败，已释放任务；请检查磁盘或数据库状态后重试。', now: Date.now() }); } catch (cleanupErr) { logError('[fufu] best-effort job cleanup failed:', cleanupErr?.message || cleanupErr); } }
       if (usageReserved > 0) { try { const mainTokens = Math.max(0, Number(usage?.totalTokens) || 0); const charged = mainTokens + summaryBilledTokens + summaryFailedEstimatedTokens + failedAttemptEstimate + retryEstimatedTokens; store.settleDailyUsage(account.id, usageDay, usageReserved, charged, Date.now(), (usage?.estimated ? mainTokens : 0) + (summaryBilledEstimated ? summaryBilledTokens : 0) + summaryFailedEstimatedTokens + failedAttemptEstimate + retryEstimatedTokens); usageReserved = 0; } catch (usageErr) { logError('[fufu] daily usage settlement failed:', usageErr?.message || usageErr); } }
       if (!res.writableEnded && !res.destroyed) { try { res.end(); } catch { /* ignore */ } }
+      if (generationFinalized && idleCompressionEnabled() && !shuttingDown) scheduleBackgroundSummary(conv.id);
     }
   }
 
@@ -1941,6 +1994,8 @@ function createGatewayInner(options = {}) {
       if (activeGenerations.size) { const until = Date.now() + 800; while (activeGenerations.size && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 20)); }
       clearInterval(maintenanceInterval);
       clearInterval(leaseInterval);
+      for (const [cid, entry] of [...backgroundSummaries]) { cancelBackgroundSummary(cid, 'shutdown'); if (!entry.running) backgroundSummaries.delete(cid); }
+      if (backgroundSummaries.size) { const until = Date.now() + 1000; while (backgroundSummaries.size && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 20)); }
       try { server.closeAllConnections?.(); } catch { /* ignore */ }
       await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 500))]);
       try { if (!fixtureSecondary && JSON.parse(fs.readFileSync(path.join(dataDir, 'gateway.lock'), 'utf8')).ownerId === instanceLockOwner) fs.unlinkSync(path.join(dataDir, 'gateway.lock')); } catch { /* ignore */ }
