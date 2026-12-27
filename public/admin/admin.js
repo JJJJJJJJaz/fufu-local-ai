@@ -115,6 +115,9 @@ const state = {
   accountEditBusy: null,
   testResults: {},
   testing: null,
+  modelScan: null,
+  modelScanning: false,
+  modelScanError: '',
   modal: null,
   loading: true,
   refreshing: false,
@@ -532,12 +535,35 @@ function devicesHtml() {
 }
 
 // ============================ 视图：模型 ============================
+async function scanLocalModels() {
+  if (state.modelScanning) return;
+  state.modelScanning = true; state.modelScanError = ''; state.modelScan = null;
+  if (state.view === 'models') renderView();
+  try {
+    const data = await api('/api/admin/onboarding/discover-local-models');
+    state.modelScan = Array.isArray(data.candidates) ? data.candidates : [];
+  } catch (err) { state.modelScanError = err?.message || '扫描本机模型失败'; }
+  finally { state.modelScanning = false; if (state.view === 'models') renderView(); }
+}
+function modelScanHtml() {
+  if (state.modelScanning) return `<section class="card model-scan-panel" aria-live="polite"><div class="loading-state compact"><span class="loading-ring"></span><p>正在扫描本机常见模型服务与已保存的本机地址…</p></div></section>`;
+  if (state.modelScanError) return `<section class="card model-scan-panel" role="alert"><strong>扫描失败：${esc(state.modelScanError)}</strong><p>可重试扫描，或使用右上角“添加模型”手动填写。</p></section>`;
+  if (!Array.isArray(state.modelScan)) return '';
+  const found = state.modelScan.filter((c) => c.reachable && c.models.length);
+  const unreachable = state.modelScan.filter((c) => !c.reachable);
+  return `<section class="card model-scan-panel" aria-live="polite">
+    <div class="model-scan-head"><div><strong>本机扫描结果</strong><p>只探测本机常见端口与你已保存的本机模型地址；不会扫描硬盘、下载或启动模型。发现 ${found.length} 个可用服务。</p></div><button class="btn ghost small" type="button" data-action="scan-local-models">${ICON.refresh}重新扫描</button></div>
+    ${found.length ? found.map((c) => `<div class="model-scan-service"><div class="model-scan-service-title"><strong>${esc(c.name)}</strong><code>${esc(c.baseUrl)}</code><span class="badge local">${c.authenticated ? '已使用主机端保存的密钥' : '公开探测'}</span></div><div class="model-scan-models">${c.models.map((id) => { const existing = state.models.find((m) => m.kind === 'local' && String(m.baseUrl || '').replace(/\/+$/, '') === String(c.baseUrl).replace(/\/+$/, '') && m.model === id); const configId = c.configuredModelId || ''; return `<button class="btn soft small model-scan-choice" type="button" data-action="use-local-model" data-url="${esc(c.baseUrl)}" data-name="${esc(c.name)}" data-model="${esc(id)}" data-config-id="${esc(configId)}">${existing ? '已配置 · 编辑' : (configId ? '使用此模型 · 更新配置' : '使用此模型 · 填入表单')} <strong>${esc(id)}</strong></button>`; }).join('')}</div></div>`).join('') : `<div class="model-scan-empty"><strong>没有发现可用的本机模型服务</strong><p>请先在本机启动 Ollama、LM Studio、llama.cpp 或 PolyStrata；若使用非默认端口或需要 API Key，请用“添加模型”手动配置。</p></div>`}
+    ${unreachable.length ? `<details class="model-scan-missed"><summary>查看已探测但未发现的 ${unreachable.length} 个候选</summary>${unreachable.map((c) => `<div><code>${esc(c.baseUrl)}</code> · ${c.reason === 'auth' ? '认证失败：检查已保存的 API Key' : c.reason === 'http' ? '服务返回错误状态' : c.reason === 'invalid' ? '响应不是有效模型列表' : c.reason === 'empty' ? '模型列表为空，请先拉取或加载模型' : '未运行或端口不可达'}</div>`).join('')}</details>` : ''}
+  </section>`;
+}
 function modelsHtml() {
   return `<div class="page-fade">
     <div class="view-toolbar">
       <p class="view-lead">在这里决定<strong>哪些模型可以给手机使用</strong>。本机模型与第三方 OpenAI 兼容 API 用同一套配置；API Key 只保存在这台电脑上，永远不会下发到手机。</p>
-      <button class="btn primary" type="button" data-action="add-model">${ICON.plus}添加模型</button>
+      <div class="model-toolbar-actions"><button class="btn soft" type="button" data-action="scan-local-models" ${state.modelScanning ? 'disabled' : ''}>${ICON.search || ICON.refresh}扫描本机模型</button><button class="btn primary" type="button" data-action="add-model">${ICON.plus}添加模型</button></div>
     </div>
+    ${modelScanHtml()}
     ${state.models.length ? `<div class="models-grid">${state.models.map((m) => {
       const res = state.testResults[m.id];
       const testing = state.testing === m.id;
@@ -574,11 +600,11 @@ function modelsHtml() {
   </div>`;
 }
 
-function openModelModal(id = null) {
+function openModelModal(id = null, prefill = null) {
   const m = id ? state.models.find((x) => x.id === id) : null;
   state.modal = { type: 'model', id: m?.id || null };
   const isLocal = m ? m.kind === 'local' : false;
-  const v = m || { name: '', kind: 'thirdparty', baseUrl: '', model: '', contextWindow: 32768, maxTokens: 16384, temperature: 0.7, topP: 0.8, enabled: true, isDefault: false, reasoning: true, autoCompress: true, compressThreshold: 0.65, compressRecentTokens: 12288, summaryMaxTokens: 2048, thinkingControl: '' };
+  const v = m ? { ...m, ...(prefill || {}) } : { name: '', kind: 'thirdparty', baseUrl: '', model: '', contextWindow: 32768, maxTokens: 16384, temperature: 0.7, topP: 0.8, enabled: true, isDefault: false, reasoning: true, autoCompress: true, compressThreshold: 0.65, compressRecentTokens: 12288, summaryMaxTokens: 2048, thinkingControl: '', ...(prefill || {}) };
   els.modalRoot.innerHTML = `<div class="modal-backdrop" data-modal-backdrop>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modelModalTitle">
       <div class="modal-head">
@@ -1295,6 +1321,14 @@ async function handleViewClick(e) {
     if (action === 'purge-device') return armButton(actionEl, '确认删除设备', () => purgeDevice(id));
     if (action === 'toggle-model') return toggleModel(id, actionEl);
     if (action === 'test-model') return testModel(id);
+    if (action === 'scan-local-models') return scanLocalModels();
+    if (action === 'use-local-model') {
+      const configId = actionEl.dataset.configId || '';
+      const existing = configId ? state.models.find((m) => m.id === configId) : null;
+      if (existing) return openModelModal(existing.id, { model: actionEl.dataset.model || existing.model });
+      const url = String(actionEl.dataset.url || ''); const name = String(actionEl.dataset.name || '本机模型');
+      return openModelModal(null, { name: `${name} · ${actionEl.dataset.model || ''}`.slice(0, 60), kind: 'local', baseUrl: url.endsWith('/') ? url : url + '/', model: actionEl.dataset.model || '' });
+    }
     if (action === 'edit-model') return openModelModal(id);
     if (action === 'add-model') return openModelModal(null);
     if (action === 'delete-model') return armButton(actionEl, '再点一次移除', () => deleteModel(id));

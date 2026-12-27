@@ -1406,20 +1406,28 @@ function createGatewayInner(options = {}) {
 
   // 仅探测固定回环候选端口，不接受任何 URL 参数；用于首次向导展示“已经在本机运行”的兼容服务及模型 ID。
   async function discoverLocalModels() {
-    const candidates = [
-      { id: 'ollama', name: 'Ollama', baseUrl: 'http://127.0.0.1:11434/v1', modelKind: 'local' },
-      { id: 'lmstudio', name: 'LM Studio', baseUrl: 'http://127.0.0.1:1234/v1', modelKind: 'local' },
-      { id: 'llamacpp', name: 'llama.cpp', baseUrl: 'http://127.0.0.1:8080/v1', modelKind: 'local' },
-      { id: 'polystrata', name: 'PolyStrata / 本地 OpenAI 兼容服务', baseUrl: 'http://127.0.0.1:18451/v1', modelKind: 'local' }
-    ];
-    return Promise.all(candidates.map(async (c) => {
+    const norm = (value) => { try { return new URL(String(value)).toString().replace(/\/+$/, ''); } catch { return ''; } };
+    const configured = config.listModels().filter((m) => m.kind === 'local').map((m) => ({ model: m, url: norm(m.baseUrl) })).filter((x) => x.url);
+    const configuredFor = (url) => configured.find((x) => x.url === norm(url)) || null;
+    const fixed = [
+      { id: 'ollama', name: 'Ollama', baseUrl: 'http://127.0.0.1:11434/v1' },
+      { id: 'lmstudio', name: 'LM Studio', baseUrl: 'http://127.0.0.1:1234/v1' },
+      { id: 'llamacpp', name: 'llama.cpp', baseUrl: 'http://127.0.0.1:8080/v1' },
+      { id: 'polystrata', name: 'PolyStrata / 本地 OpenAI 兼容服务', baseUrl: 'http://127.0.0.1:18451/v1' }
+    ].map((c) => ({ ...c, modelKind: 'local', configuredModelId: configuredFor(c.baseUrl)?.model.id || null }));
+    // 额外已保存的本机模型地址也纳入扫描；不接受请求参数提供的任意 URL。仅对同一已配置候选使用其主机端密钥，不向响应暴露密钥。
+    const extras = configured.filter((x) => !fixed.some((c) => norm(c.baseUrl) === x.url)).map((x) => ({ id: `configured-${x.model.id}`, name: `${x.model.name}（已配置）`, baseUrl: x.url, modelKind: 'local', configuredModelId: x.model.id }));
+    return Promise.all([...fixed, ...extras].map(async (c) => {
+      const match = configuredFor(c.baseUrl); const apiKey = match ? config.resolveApiKey(match.model) : '';
+      const headers = { Accept: 'application/json' }; if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+      let reason = '';
       try {
-        const r = await fetch(`${c.baseUrl}/models`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(900) });
-        if (!r.ok) return { ...c, reachable: false, models: [] };
-        const data = await r.json();
+        const r = await fetch(`${c.baseUrl}/models`, { headers, redirect: 'error', signal: AbortSignal.timeout(1200) });
+        if (!r.ok) return { ...c, reachable: false, models: [], authenticated: !!apiKey, reason: r.status === 401 || r.status === 403 ? 'auth' : 'http' };
+        let data; try { data = await r.json(); } catch { return { ...c, reachable: false, models: [], authenticated: !!apiKey, reason: 'invalid' }; }
         const models = [...new Set((Array.isArray(data?.data) ? data.data : []).map((x) => typeof x?.id === 'string' ? x.id.trim() : '').filter((x) => x && x.length <= 200))].slice(0, 24);
-        return { ...c, reachable: models.length > 0, models };
-      } catch { return { ...c, reachable: false, models: [] }; }
+        return { ...c, reachable: models.length > 0, models, authenticated: !!apiKey, reason: models.length ? '' : 'empty' };
+      } catch { return { ...c, reachable: false, models: [], authenticated: !!apiKey, reason: 'unreachable' }; }
     }));
   }
 

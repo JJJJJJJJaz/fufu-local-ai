@@ -1,3 +1,3 @@
-# 芙芙 Fufu v0.12.7 · 全新电脑初始化修复
+# 芙芙 Fufu v0.12.8 · 模型页面扫描本机模型
 
-Windows／网关／前端 0.12.7；Android 0.3.4 壳未改。修复零管理员新电脑电脑控制台因 /api/admin/admin-devices 404 而整体无法加载的问题；首次向导现在可直接创建唯一管理员，不要求先接入或测试模型，创建成功后进入模型配置并可独立添加模型。详见 RELEASE_NOTES.md。
+Windows／网关／前端 0.12.8；Android 0.3.4 壳未改。电脑管理端 → 模型页新增“扫描本机模型”：发现运行中的 Ollama／LM Studio／llama.cpp／PolyStrata及已保存本机地址；已配置模型可安全用主机端密钥探测，不回显密钥，可一键回填。仅扫描，不下载/加载硬盘模型。详见 RELEASE_NOTES.md。
