@@ -11,7 +11,7 @@ const LS = {
   hidden: 'jinshan.hidden.v1',
   settings: 'jinshan.settings.v1'
 };
-const VERSION = '0.12.5';
+const VERSION = '0.12.6';
 
 const state = {
   thinkingDeep: false,
@@ -1303,7 +1303,7 @@ async function stopGeneration() {
   }
   try { state.abortCtrl.abort(); } catch { /* ignore */ }
 }
-/** v0.12.5：启动、回前台、online、pageshow 或断线后，从服务端持久快照恢复部分回答；隐藏时停止轮询。 */
+/** v0.12.6：启动、回前台、online、pageshow 或断线后，从服务端持久快照恢复部分回答；隐藏时停止轮询。 */
 let generationSnapshotTimer = null;
 async function reconcileGenerationSnapshot() {
   if (generationSnapshotTimer) { clearTimeout(generationSnapshotTimer); generationSnapshotTimer = null; }
@@ -2111,5 +2111,4 @@ for (const [id, event, handler] of [['memoryEditorInput', 'input', updateMemoryE
 document.addEventListener('keydown', (event) => { if (event.key !== 'Escape') return; const n = memoryEditorNodes(); if (!n.dialog || n.dialog.hidden) return; event.preventDefault(); closeMemoryEditor(false); });
 
 document.getElementById('thinkingToggle')?.addEventListener('click', () => { const model = activeModel(); if (!model?.thinkingControl) return; state.thinkingDeep = !state.thinkingDeep; updateSendState(); try { showToast(state.thinkingDeep ? '深度思考已开启：本轮按模型配置的强思考参数请求，可能更慢并消耗更多 tokens' : '深度思考已关闭：本轮使用默认思考参数'); } catch { /* ignore */ } });
-
-document.getElementById('searchToggle')?.addEventListener('click', () => { try { showToast('智能搜索位置已预留；联网搜索后端尚未接入，当前不会联网也不会返回伪造来源'); } catch { /* ignore */ } });
+
