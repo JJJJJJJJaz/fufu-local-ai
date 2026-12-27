@@ -1858,6 +1858,11 @@ function createGatewayInner(options = {}) {
     return serveStatic(req, res, pathname);
   }
 
+  // HTTP 层显式超时：活跃SSE靠应用心跳保活且不设总响应时限；较长的keepAlive给反向代理留余量；接收头/体仍有界。
+  const positiveTimeout = (name, fallback) => { const raw = env[name]; if (raw === undefined || raw === '') return fallback; const n = Number(raw); if (!Number.isFinite(n) || n < 0) throw new Error(`${name} 必须是非负数字毫秒`); return Math.floor(n); };
+  const keepAliveMs = Math.max(1000, positiveTimeout('FUFU_HTTP_KEEPALIVE_TIMEOUT_MS', 65000));
+  const headersMs = Math.max(keepAliveMs + 1, positiveTimeout('FUFU_HTTP_HEADERS_TIMEOUT_MS', keepAliveMs + 1500));
+  const requestMs = Math.max(headersMs + 1, positiveTimeout('FUFU_HTTP_REQUEST_TIMEOUT_MS', 300000));
   const server = http.createServer((req, res) => {
     handleRequest(req, res).catch((err) => {
       if (res.headersSent) {
@@ -1870,6 +1875,10 @@ function createGatewayInner(options = {}) {
       return sendError(res, 500, 'internal_error', '电脑端服务遇到了内部错误，请查看控制台。');
     });
   });
+  server.keepAliveTimeout = keepAliveMs;
+  server.headersTimeout = headersMs;
+  server.requestTimeout = requestMs;
+  server.timeout = 0; // 不因 SSE 活跃响应总时长强制断开；空闲/半开连接由 keepAlive/headers/request 与心跳管理。
 
   return {
     getActiveGenerationCount: () => activeGenerations.size,
