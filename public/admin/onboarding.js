@@ -228,7 +228,7 @@ function finishHtml() {
   const url = activePublicUrl();
   return `<div class="ob-hero compact center"><span class="ob-finish-mark">${ICON.check}</span><span class="ob-kicker">SETUP SUMMARY</span><h2 id="obTitle">芙芙已经准备好了，这是你的配置清单</h2><p class="ob-lead">需要调整时随时可在控制台继续；向导不会锁定任何功能。</p></div>
     <div class="ob-summary">
-      <div class="ob-summary-row ${pending ? 'warn' : 'ok'}"><span>${pending ? ICON.warn : ICON.check}</span><div><strong>管理员安全</strong><p>${pending ? '仍在使用公开的初始密码，请回上一步修改，或至少立即改密。' : '唯一管理员已创建或密码已更新。'}</p></div>${pending ? '<button class="ob-link" type="button" data-ob="goto" data-step="1">去设置</button>' : ''}</div>
+      <div class="ob-summary-row ${pending ? 'warn' : 'ok'}"><span>${pending ? ICON.warn : ICON.check}</span><div><strong>管理员安全</strong><p>${pending ? '仍在使用公开的初始密码，请回上一步修改，或至少立即改密。' : '管理员初始密码已更新。'}</p></div>${pending ? '<button class="ob-link" type="button" data-ob="goto" data-step="1">去设置</button>' : ''}</div>
       <div class="ob-summary-row ${modelOk ? 'ok' : 'warn'}"><span>${modelOk ? ICON.check : ICON.warn}</span><div><strong>模型连接</strong><p>${modelOk ? `已配置：${esc(configured.name)} · ${esc(configured.model)}${s.testResult?.ok ? ' · 本次测试通过' : ''}` : '仍是占位配置或没有启用的模型，手机现在无法正常聊天。'}</p></div>${modelOk ? '' : '<button class="ob-link" type="button" data-ob="goto" data-step="2">去配置</button>'}</div>
       <div class="ob-summary-row ${url ? 'ok' : 'warn'}"><span>${url ? ICON.check : ICON.warn}</span><div><strong>手机访问</strong><p>${url ? `HTTPS 入口：${esc(url)}` : '尚未开启公网入口；目前仅这台电脑可以打开控制台，可稍后再开启 Funnel。'}</p></div>${url ? '' : '<button class="ob-link" type="button" data-ob="goto" data-step="3">去开启</button>'}</div>
     </div>
