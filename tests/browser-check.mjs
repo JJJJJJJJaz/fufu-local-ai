@@ -356,8 +356,8 @@ async function run() {
   await evaluate(`document.getElementById('aboutBtn').click()`);
   await ph.waitFor(`!document.getElementById('aboutSheet').hidden`, { label: 'phone about sheet opens from settings' });
   const aboutPhone = await evaluate(`({ text: document.getElementById('aboutSheet').textContent, ver: document.getElementById('aboutVersion').textContent, detail: document.getElementById('aboutVersionDetail').textContent })`);
-  assert.equal(aboutPhone.ver, 'v0.12.2');
-  assert.equal(aboutPhone.detail, '0.12.2');
+  assert.equal(aboutPhone.ver, 'v0.12.3');
+  assert.equal(aboutPhone.detail, '0.12.3');
   for (const kw of ['上下文自动压缩', '你的对话在哪里', 'qrcode-generator', '你的问题，由你自己的电脑回答']) assert.ok(aboutPhone.text.includes(kw), `手机关于页缺少：${kw}`);
   await sleep(350);
   await ph.screenshot(path.join(SHOTS, '19-phone-about.png'));
@@ -599,7 +599,7 @@ async function run() {
   assert.equal(await ae(`!!document.querySelector('.side-nav .nav-item[data-view="about"]')`), true);
   await ae(`document.querySelector('.nav-item[data-view="about"]').click()`);
   await ad.waitFor(`!!document.querySelector('.about-page') && document.getElementById('sectionTitle').textContent === '关于芙芙'`, { label: 'admin about page' });
-  assert.equal(await ae(`document.querySelector('.about-hero-main h2').textContent.replace(/\\s+/g, ' ').trim()`), '芙芙 v0.12.2');
+  assert.equal(await ae(`document.querySelector('.about-hero-main h2').textContent.replace(/\\s+/g, ' ').trim()`), '芙芙 v0.12.3');
   const aboutAdmin = await ae(`document.querySelector('.about-page').textContent`);
   for (const kw of ['隐私与信任边界', '上下文自动压缩', 'qrcode-generator', '自动回退为只保留最近原文', '它是什么']) assert.ok(aboutAdmin.includes(kw), `电脑关于页缺少：${kw}`);
   await sleep(350);

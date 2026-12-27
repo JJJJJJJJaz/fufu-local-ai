@@ -1,20 +1,19 @@
-# 芙芙 Fufu v0.12.2 · 安全与稳定性补丁
+# 芙芙 Fufu v0.12.3 · 一致性补丁与可选后台摘要预整理
 
-个人／家庭自托管本地 AI 主机。先读 [适用边界](docs/POSITIONING.md)，升级前保留加密备份。
+个人／家庭自托管本地 AI 主机。请先读 [适用边界](docs/POSITIONING.md)，升级前保留加密备份。
 
-**v0.12.1 用户建议尽快升级**：修正单实例锁获取过晚的数据一致性风险；加入经验证的 proper-lockfile 原子目录租约，在任何配置／备份／SQLite操作前抢锁，构造异常立即释放。
+- 最终化 owner fencing、失租取消、DELETE摘要expectedRevision、心跳参数联动、定时器延后等一致性修复。
+- 可选后台空闲预整理默认关闭：`FUFU_BACKGROUND_COMPRESS=1`、`FUFU_IDLE_SUMMARY_DELAY_MS`。新主请求让路/时钟revision CAS/失败静默有集成测试；仍非复杂滞回、不持久续跑，真实Qwen GPU竞争未测。
+- 上游首token前默认重试一次与退避，永久错误不重试；成员额度边缘动态收紧maxTokens；HTTP显式超时。
+- 仍未做：逐成员额度UI、全仓严格类型检查、完整传递依赖与二进制SBOM/漏洞扫描/CodeQL、长时间独立负载器、密钥轮换、签名、可信自动更新等。详见 RELEASE_NOTES。
 
-本版还包括：job owner 租约续租与失主 watchdog（schema5）；摘要 memory_revision CAS、慢请求并发生成专项测试（schema6）；多行 textarea 摘要编辑弹层与字符计数、撤销草稿、未保存确认；更安全摘要规约、SBOM生成器、短时soak采样器、TypeScript摘要模块checkJs基线与CI typecheck；Windows/Docker生产依赖安装。
-
-仍未完成：后台异步预压缩、逐成员额度UI、全仓严格类型检查、独立负载器长期soak、签名／漏洞扫描等，详见 RELEASE_NOTES，不夸大证据。
-
-## 下载附件（v0.12.2）
+## 下载附件（v0.12.3）
 
 | 文件 | 平台 |
 |---|---|
-| `Fufu-Setup-0.12.2.exe` | Windows 桌面安装包（含运行时锁依赖） |
-| `Fufu-Host-0.12.2-source.tar.gz` | Linux／Docker 主机源码包（含 package-lock/scripts/docs） |
+| `Fufu-Setup-0.12.3.exe` | Windows 桌面安装包（含锁依赖） |
+| `Fufu-Host-0.12.3-source.tar.gz` | Linux／Docker 主机源码包（含 package-lock/scripts/docs） |
 | `Fufu-Mobile-0.3.4.apk` | Android 壳未改，无需重装 |
 | `SHA256SUMS.txt` | SHA-256 校验 |
 
-发布：https://github.com/JJJJJJJJaz/fufu-local-ai/releases/tag/v0.12.2
+发布：https://github.com/JJJJJJJJaz/fufu-local-ai/releases/tag/v0.12.3
