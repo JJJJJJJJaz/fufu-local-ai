@@ -989,7 +989,7 @@ function createGatewayInner(options = {}) {
     const memberDailyLimit = Math.max(0, Math.floor(Number(env.FUFU_MEMBER_DAILY_TOKEN_LIMIT) || 0));
     const memberConcurrency = Math.max(0, Math.floor(Number(env.FUFU_MEMBER_CONCURRENCY) || 0));
     const memberModels = String(env.FUFU_MEMBER_MODELS || '').split(',').map((s) => s.trim()).filter(Boolean);
-    let usageReserved = 0; let usageDay = null; let summaryBilledTokens = 0; let summaryBilledEstimated = false; let summaryFailedEstimatedTokens = 0; let failedAttemptEstimate = 0;
+    let usageReserved = 0; let usageDay = null; let summaryBilledTokens = 0; let summaryBilledEstimated = false; let summaryFailedEstimatedTokens = 0; let failedAttemptEstimate = 0; let retryEstimatedTokens = 0;
     let usage = null;
     if (isMember && memberConcurrency > 0 && [...activeGenerations.values()].filter((e) => e.accountId === account.id).length >= memberConcurrency) throw new HttpError(429, 'account_concurrency_limit', '该账户正在生成的任务已达上限，请等待完成或停止后再试。');
     const now = Date.now();
@@ -1206,11 +1206,16 @@ function createGatewayInner(options = {}) {
     let lastPartialPersistAt = 0; let persistedContentChars = 0; let persistedReasoningChars = 0;
 
     if ((!clientGone || backgroundMode) && !stopRequested) {
-      const mainController = new AbortController();
-      activeAbort = mainController;
-      const timer = setTimeout(() => { mainTimedOut = true; mainController.abort(); }, mainTimeoutMs);
-      try {
-        for await (const ev of streamCompletion({ model: requestModel, apiKey, messages: outboundMessages, signal: mainController.signal })) {
+      const maxAttempts = Math.min(3, Math.max(1, Math.floor(Number(env.FUFU_UPSTREAM_MAX_ATTEMPTS) || 2)));
+      const retryBaseMs = Math.min(10000, Math.max(50, Number(env.FUFU_UPSTREAM_RETRY_BASE_MS) || 500));
+      const retryable = new Set(['upstream_rate_limit', 'upstream_unavailable', 'upstream_timeout', 'upstream_empty', 'upstream_stream_error', 'upstream_unreachable', 'upstream_error']);
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        const mainController = new AbortController();
+        activeAbort = mainController;
+        mainTimedOut = false; streamError = null;
+        const timer = setTimeout(() => { mainTimedOut = true; mainController.abort(); }, mainTimeoutMs);
+        try {
+          for await (const ev of streamCompletion({ model: requestModel, apiKey, messages: outboundMessages, signal: mainController.signal })) {
           if (ev.type === 'content' || ev.type === 'reasoning') {
             if (!firstToken) { firstToken = true; ttftMs = Math.max(0, Math.round(performance.now() - started)); }
             if (ev.type === 'content') { content += ev.content; sse({ type: 'content', content: ev.content }); }
@@ -1230,18 +1235,27 @@ function createGatewayInner(options = {}) {
             finishReason = ev.reason || finishReason;
           }
           if (mainController.signal.aborted && !mainTimedOut) break;
+          }
+          if (!mainController.signal.aborted && !finishReason && !content && !reasoning) streamError = new UpstreamError('upstream_empty', '模型没有返回任何内容，请稍后重试。');
+        } catch (err) {
+          if (mainTimedOut) streamError = new UpstreamError('upstream_timeout', '模型响应超时，已停止等待，请稍后重试。');
+          else if (mainController.signal.aborted) { /* caller stopped: keep partial content */ }
+          else if (err instanceof UpstreamError) streamError = err;
+          else { logError('[jinshan] upstream failure:', err?.message || err); streamError = new UpstreamError('upstream_error', '生成回答时出错，请稍后重试。'); }
+        } finally {
+          clearTimeout(timer);
+          if (activeAbort === mainController) activeAbort = null;
         }
-        if (!mainController.signal.aborted && !finishReason && !content && !reasoning) {
-          streamError = new UpstreamError('upstream_empty', '模型没有返回任何内容，请稍后重试。');
+        // 只在尚未发出任何正文/思考且是瞬时错误时重试，避免重复token或半截回答；用户取消/断连不重试。
+        if (streamError && attempt < maxAttempts && !content && !reasoning && retryable.has(streamError.code) && !stopRequested && (!clientGone || backgroundMode)) {
+          const delayMs = Math.min(8000, retryBaseMs * (2 ** (attempt - 1)));
+          retryEstimatedTokens += Math.max(1, estimateUsage(outboundMessages, '', '').totalTokens);
+          sse({ type: 'upstream_retry', attempt, maxAttempts, delayMs, code: streamError.code, message: `模型服务暂时未完成请求，正在自动重试（${attempt + 1}/${maxAttempts}）` });
+          const waitUntil = Date.now() + delayMs; while (Date.now() < waitUntil && !stopRequested && (!clientGone || backgroundMode)) await new Promise((resolve) => setTimeout(resolve, Math.min(50, Math.max(1, waitUntil - Date.now()))));
+          if (stopRequested || (clientGone && !backgroundMode)) { streamError = new UpstreamError('aborted', '已停止生成'); break; }
+          continue;
         }
-      } catch (err) {
-        if (mainTimedOut) streamError = new UpstreamError('upstream_timeout', '模型响应超时，已停止等待，请稍后重试。');
-        else if (mainController.signal.aborted) { /* caller stopped: keep partial content */ }
-        else if (err instanceof UpstreamError) streamError = err;
-        else { logError('[jinshan] upstream failure:', err?.message || err); streamError = new UpstreamError('upstream_error', '生成回答时出错，请稍后重试。'); }
-      } finally {
-        clearTimeout(timer);
-        if (activeAbort === mainController) activeAbort = null;
+        break;
       }
     }
 
@@ -1271,7 +1285,7 @@ function createGatewayInner(options = {}) {
         aborted: outcome === 'aborted', errorCode, errorMessage, usage
       });
       if (store.finishGenerationJob(generationJobId, { status: jobFinalStatus, finishReason: outcome, errorCode, errorMessage, messageId: assistantId, now: completedAt, ownerId: instanceOwnerId }) !== 1) { const lost = new Error('generation_lease_lost'); lost.code = 'generation_lease_lost'; throw lost; }
-      if (usageReserved > 0) { const mainTokens = Math.max(0, Number(usage?.totalTokens) || 0); const charged = mainTokens + summaryBilledTokens + summaryFailedEstimatedTokens + failedAttemptEstimate; store.settleDailyUsage(account.id, usageDay, usageReserved, charged, completedAt, (usage?.estimated ? mainTokens : 0) + (summaryBilledEstimated ? summaryBilledTokens : 0) + summaryFailedEstimatedTokens + failedAttemptEstimate); }
+      if (usageReserved > 0) { const mainTokens = Math.max(0, Number(usage?.totalTokens) || 0); const charged = mainTokens + summaryBilledTokens + summaryFailedEstimatedTokens + failedAttemptEstimate + retryEstimatedTokens; store.settleDailyUsage(account.id, usageDay, usageReserved, charged, completedAt, (usage?.estimated ? mainTokens : 0) + (summaryBilledEstimated ? summaryBilledTokens : 0) + summaryFailedEstimatedTokens + failedAttemptEstimate + retryEstimatedTokens); }
       store.db.exec('COMMIT'); generationFinalized = true; usageReserved = 0;
     } catch (finalizeErr) { try { store.db.exec('ROLLBACK'); } catch { /* ignore */ } logError('[fufu] finalize generation failed:', finalizeErr?.message || finalizeErr); throw finalizeErr; }
     completedSinceMaintenance++;
@@ -1313,7 +1327,7 @@ function createGatewayInner(options = {}) {
       try { res.removeListener('close', onClose); } catch { /* ignore */ }
       if (activeGenerations.get(conv.id) === generationEntry) activeGenerations.delete(conv.id);
       if (!generationFinalized) { try { store.finishGenerationJob(generationJobId, { status: 'failed', errorCode: 'generation_finalize_failed', errorMessage: '生成收尾失败，已释放任务；请检查磁盘或数据库状态后重试。', now: Date.now() }); } catch (cleanupErr) { logError('[fufu] best-effort job cleanup failed:', cleanupErr?.message || cleanupErr); } }
-      if (usageReserved > 0) { try { const mainTokens = Math.max(0, Number(usage?.totalTokens) || 0); const charged = mainTokens + summaryBilledTokens + summaryFailedEstimatedTokens + failedAttemptEstimate; store.settleDailyUsage(account.id, usageDay, usageReserved, charged, Date.now(), (usage?.estimated ? mainTokens : 0) + (summaryBilledEstimated ? summaryBilledTokens : 0) + summaryFailedEstimatedTokens + failedAttemptEstimate); usageReserved = 0; } catch (usageErr) { logError('[fufu] daily usage settlement failed:', usageErr?.message || usageErr); } }
+      if (usageReserved > 0) { try { const mainTokens = Math.max(0, Number(usage?.totalTokens) || 0); const charged = mainTokens + summaryBilledTokens + summaryFailedEstimatedTokens + failedAttemptEstimate + retryEstimatedTokens; store.settleDailyUsage(account.id, usageDay, usageReserved, charged, Date.now(), (usage?.estimated ? mainTokens : 0) + (summaryBilledEstimated ? summaryBilledTokens : 0) + summaryFailedEstimatedTokens + failedAttemptEstimate + retryEstimatedTokens); usageReserved = 0; } catch (usageErr) { logError('[fufu] daily usage settlement failed:', usageErr?.message || usageErr); } }
       if (!res.writableEnded && !res.destroyed) { try { res.end(); } catch { /* ignore */ } }
     }
   }
