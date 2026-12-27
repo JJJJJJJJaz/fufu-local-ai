@@ -214,3 +214,5 @@ desktop 管理员（独立管理密钥）可管理所有账户、设备、对话
 - v0.12.0：定位文档；摘要JSON不可信历史隔离，真实Qwen定向2案例PASS；普通成员统一环境每日token/并发/模型白名单，新增member-limits集成测试通过；回环mock基准脚本短测。未做逐成员管理UI/摘要管理新UI；无双平台新验证不夸大。
 
 - v0.12.1：成员账本schema4（预留/估算/失败/回收）、摘要治理与真实Qwen红队5项、增量游标与前端恢复、删除生命周期、未来schema拒绝、网关单实例锁。Windows本地22文件与Chrome专项、Colab Linux六组通过；候选1e9f9e9 Docker CI全绿。发布仍保留同步压缩/逐成员UI/job lease/长稳/签名等未做说明。
+
+- v0.12.2：紧急安全补丁，proper-lockfile提前原子实例锁与异常释放、真实双进程验证；schema5 job租约、schema6摘要revision CAS与慢请求生成并发测试、textarea治理弹层；Docker/CI npm ci与typecheck、SBOM/soak、Windows打包锁依赖。仍在发布时CI全绿后同步个人。

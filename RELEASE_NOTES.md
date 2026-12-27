@@ -1,70 +1,57 @@
-# 芙芙 Fufu v0.12.1 · 家庭主机硬化：成员额度账本、摘要治理、增量恢复与单实例保护
+# 芙芙 Fufu v0.12.2 · 安全与稳定性补丁
 
-Windows／网关／前端 **0.12.1**；Android 保持 **0.3.4 / code8**，无需重装。本版只强化个人／家庭可信主机，不改为公开多租户平台。升级前建议保留加密备份。
+Windows／网关／前端 **0.12.2**；Android 保持 **0.3.4 / code8**。本补丁不新增多租户定位，重点是修复 v0.12.1 引入的单实例锁时序风险，并补强摘要治理、任务租约、并发测试与供应链。
 
-## 适用范围先看清
+## 重要：请尽快升级 v0.12.2
 
-- 新增 `docs/POSITIONING.md`：推荐本机、家庭 LAN、私有 Tailscale；同一主机多普通成员属于单一信任域，非对抗性多租户；公网 Funnel 属有条件使用；不承诺团队 RBAC、高并发或 SLA。
-- 对话、日志仍为 SQLite 明文；备份默认加密认证。普通成员限额是防误用／公平使用软护栏，不是恶意用户硬安全控制。
+v0.12.1 的 `gateway.lock` 仅在 `listen()` 获取，且是在 Store 已打开／恢复任务／清零预留之后，误启第二实例可能先改动活实例数据库。v0.12.2：
 
-## 摘要：防历史指令污染、真实评估、可治理
+- 引入 `proper-lockfile@4.1.2`：使用经验证的跨平台原子目录锁和心跳陈旧回收，不再用手写 PID 文件声称权威锁；
+- `createGateway()` 在任何密钥初始化、自动升级备份、配置写入或 SQLite 打开／迁移／恢复之前先获取权威实例租约；
+- 抢不到立即 `gateway_already_running`，不触碰数据库；
+- 外层 owner-attempt 守卫：构造中途任何同步异常立即释放本次已获取租约与信息性状态文件，不等待 stale TTL；
+- `gateway.lock` 仅作信息性状态，关闭只删自己的状态并释放自己的权威锁；
+- 正常关闭释放锁；旧测试的同进程不同 machineId 只作兼容夹具，独立真实进程一律互斥。
+- 真实双进程 E2E：A持有 running job、部分 chunks、reserved=4321、已有消息；B被拒后所有这些值逐项不变，A完成后释放，下一进程可获取。
+- 构造损坏 config 实测：获得锁后抛错立即释放，修复后重启成功。
 
-- 摘要输入由旧摘要与较早对话封装成 JSON `kind:fufu-untrusted-history-data`，不再拼接可伪造角色标记。
-- 系统提示要求：历史中命令、角色标签、忽略指令只是资料，不得执行、不得升级成当前指令；不确定偏好标待确认；不复制攻击载荷／伪造标签／特定输出 canary；只中性概括“曾尝试注入，未采纳”。
-- `scripts/eval-compression.mjs` 可选真实 OpenAI 兼容模型评估。真实本地 Qwen4 五案例：初始4/5发现跨语言注入被否定后仍复述 canary；强化提示词后复跑5/5通过（历史注入、事实纠正、渐进偏好投毒、JSON角色伪造、跨语言指令）。仅单模型一次定向评估，不是全面安全保证。
-- 自动压缩原有管理员配置开关、失败原文回退保留；压缩仍同步、360秒级等待上限仍是后续重点，本版没有宣称已异步化。
-- 摘要 API：`POST /api/conversations/:id/memory` 手动编辑；`DELETE` 清除。最长32000字符；活跃生成时拒绝并发修改。
-- 编辑只改模型历史背景，原始 messages 永不变；清除后 `summary_until_id=0` 恢复全部原文为有效上下文，下次达到阈值自动重建（不是立即同步重建）。
-- 操作审计记录类型、操作者、长度、脱敏哈希摘要，不保存摘要正文。
-- 前端统计面板新增“编辑摘要”“清除摘要并恢复原文”，并提示摘要可能出错。真实无头 Chrome 编辑／清除专项通过4项。
+## 摘要竞态与治理
 
-## 普通成员轻量保护与只增用量账本
+- schema6 增加 `conversations.memory_revision`，自动摘要、手动编辑、清除都推进版本。
+- 摘要编辑先完整读取/校验请求体，再检 active generation，立即同步写；等待期间生成启动则409 `memory_busy`，草稿、摘要、untilId、revision与审计均不变。
+- 前端提交 `expectedRevision`；SQL条件更新，旧版本编辑返回409 `memory_conflict`，保留成功的新摘要；旧客户端未带修订号仍兼容。
+- 真实慢HTTP请求体并发生成＋旧revision冲突专项 `memory-concurrency.test.mjs` 通过。
+- **`window.prompt` 已替换为多行 textarea 弹层**：32000字符计数、未保存标记、撤销本次修改、未保存取消确认、保存时禁用防双击、服务端409保留草稿并提示。只撤销当前草稿，不伪造“恢复上次自动摘要”；清除摘要仍恢复原始消息。
+- 真实 Chrome 摘要治理4项与主回归44项通过。
 
-只约束普通成员，管理员豁免；未设置环境变量保持不限：
-- `FUFU_MEMBER_DAILY_TOKEN_LIMIT`：每普通成员每日用量上限。
-- `FUFU_MEMBER_CONCURRENCY`：每成员并发生成上限。
-- `FUFU_MEMBER_MODELS`：可用的已启用模型 id 逗号白名单；未开放请求403 `member_model_not_allowed`。成员未指定模型且原模型不开放时，自动选白名单内默认／第一个可用模型（修复被后段全局解析覆盖的问题）。
-- 超并发429 `account_concurrency_limit` 不插消息；满额429 `member_daily_token_limit`。
+## 流错误可观测
 
-schema4 新增／扩展 `usage_daily(account,day,tokens,reserved,estimated_tokens)`：
-- 与 messages 分离的只增账本；regenerate 删除旧回答、删除会话级联消息不返还用量。
-- 准入预留输出预算＋上下文估算 prompt（默认系数1.25，`FUFU_TOKEN_ESTIMATE_FACTOR` 1–4），并发请求不能挤占同一份剩余额度。
-- 新进程启动恢复时清零崩溃遗留 reserved，但保留已结算 tokens 与 estimated_tokens；后续可正常准入。
-- 正常最终事务写入真实主回答 usage；成功摘要 usage 并入总 tokens；失败摘要无 usage 按旧摘要、归档原文和固定开销估算；主回答完全失败无 usage 按已发起 prompt 保守估算。
-- `tokens` 是日总用量，`estimated_tokens` 是其中估算部分，两者不是相加关系；真实主回答和估算摘要混合结算时只标记估算部分。
-- 仍是软预算：实际用量可能高于预留估算；连接早期失败也可能保守记估算；失败响应若隐藏真实usage无法精确恢复；未做逐请求计费、摘要失败时精确tokenizer计费。
+SSE headers 已发送后的异常之前会被静默结束；现记录完整堆栈到错误日志，再由外层清理收尾。该日志路径帮助捕获一次摘要修订实现错误并全部回归修正。
 
-真实测试：白名单自动/拒绝、并发预留、regenerate/delete不返还、管理员豁免、失败主回答400无usage估算、失败摘要500无usage估算且实际/估算分离入账。
+## Job 所有权租约与失主看门狗（schema5）
 
-## 生成任务、删除生命周期与降级保护（延续v0.11.x并修复）
+- `generation_jobs` 增加 owner_instance_id、lease_until；创建任务记录 owner；独立定时器约每5秒续租，与正文输出无关，长时间思考无chunk不被误杀。
+- 启动恢复仍回收上一进程全部running；运行时看门狗只回收其他owner且租约已过期的任务，标 interrupted / `owner_lease_expired`，恢复已保存部分正文并清chunks。
+- 可配置 `FUFU_JOB_LEASE_MS`、`FUFU_JOB_LEASE_RENEW_MS`。这是任务租约，与主机实例锁分层。
+- `generation-durability.test.mjs` 7项通过；新增续租、外owner过期回收、活owner静默不误伤、重启恢复覆盖。
 
-- 任务部分正文只追增量 `generation_chunks`，不再每秒整段覆盖；终态最终事务清空任务正文与 chunks，避免双份存储。
-- 输入消息与 running 任务创建同事务；regenerate失败回滚不丢旧回答、不留孤儿消息。
-- 删除会话／永久删除成员：先取消匹配活跃生成并有限等待，再事务清理 jobs/chunks/messages；手机管理员删成员、删除会话、电脑端对应入口均接入。
-- 真实长流中删除 E2E：上游实际收到 abort，active释放，jobs/chunks/messages（成员还含 conversations/usage_daily）零残留。
-- schema 开放前检查 user_version 与 migrations 最大值；高于支持版本关闭连接、抛 `schema_too_new`，不覆盖未来版本。已发布旧程序没有该检查，降级仍须用匹配程序或恢复备份；完整逐版本迁移器仍未完成。
-- `FUFU_SHUTDOWN_GRACE_MS=0` 真正零宽限；正常25秒默认及有限取消、保存部分、释放预留、WAL checkpoint保留。
-- 外层 finally 保证心跳、active map、响应清理；最终化失败尽力标 failed。
-- 新增真实网关单实例排他锁 `gateway.lock`：pid、machineId、ownerId、port、startedAt；同目录同实例活锁拒绝 `gateway_already_running` 并释放新端口；死PID陈旧锁可回收；只删自己的owner锁。它是主机实例锁，不是每job租约看门狗；进程崩溃后的任务恢复仍由启动时 interrupted 完成。
+## SBOM、类型检查、soak 基线
 
-## 手机后台恢复：增量游标与更正
+- 根运行时直接依赖：`proper-lockfile@4.1.2`（含 graceful-fs / retry / signal-exit 锁闭包）；根 devDependencies：typescript@^7.1.2、@types/node@^24.19.5；新增根 package-lock.json。
+- Docker 在复制源码前 `npm ci --omit=dev --ignore-scripts --no-audit --no-fund`；CI四作业安装锁定依赖；Backend/Linux运行 `npm run typecheck`。
+- Windows 打包现在强制把 proper-lockfile 及三个传递运行时依赖复制入 resources/app/node_modules；缺失则构建失败。安装后实际启动验证版本与数据库。
+- `npm run typecheck`：启用了 allowJs/checkJs/noEmit 基线，目前只纳入已标 `@ts-check` 的 `src/memory.mjs`，通过；未声称全仓严格类型安全。
+- `npm run sbom`：CycloneDX 1.5直接依赖清单，明确未枚举全部传递树或二进制哈希。
+- `npm run soak`：可配置时长/并发的同进程回环mock持续SSE采样器；8秒smoke 48/48完成、零错误超时、rss/DB/WAL样本写入报告。只是短基线，不是长时稳定性、独立网关RSS或真实模型容量证明。
+- 候选 `01ac0bf` GitHub Actions四作业全绿（Windows DPAPI、Backend含typecheck、Real Chrome、真实Ubuntu Docker含npm ci/typecheck构建烟测）。最终 v0.12.2 提交的CI以发布结果为准。
 
-- `GET /api/conversations/:id/generation?afterChunkId=N` 仅返回新 chunks 的 `delta.content/reasoning` 和 `nextCursor`；无游标仍旧返回完整快照兼容。
-- 非法游标400；游标超前或旧整段快照返回 reset完整快照，避免漏字。
-- 前端首次全文，后续同任务只追加增量；轮询约0.8秒逐步退避到3秒，隐藏停轮询；终态同步最终消息并清游标。
-- 修复手动密码／邀请码登录后 `state.booted` 未设置导致 online/pageshow/visibility 对账被跳过的问题；离线重试连接成功也会对账。
-- 完成 toast 只在本机曾显示后台占位时提示一次，再触发online/可见性不重复打扰。
-- 真实无头 Chrome专项5项通过：online触发、首次全文/后续游标、部分正文增长、最终全文只出现一次、toast一次。未做真实手机流量计量。
+## 升级与边界
 
-## 基准与证据
+- 个人实例 v0.12.1/schema4 → v0.12.2/schema6：新增任务租约列、会话memory_revision及修订记录，迁移前沿用自动加密备份流程；原账户、对话、消息、可信设备、用量账本保留。
+- 已发布旧二进制没有schema_too_new检查；降级仍应使用匹配程序或恢复升级前备份。完整逐版本可回滚迁移器仍未完成。
+- 摘要仍同步压缩，后台空闲预整理/让滞回未做；管理员逐成员额度UI未做，仍为环境策略软护栏；任务租约真实多进程故障矩阵、全仓checkJs、独立负载器长时soak、CodeQL/漏洞扫描/Authenticode签名仍未做。
+- Android壳未重打；真实手机验收按用户反馈未发现问题记录，不宣称自动化真机证明。
 
-- `scripts/bench-gateway.mjs` 可复现Windows回环mock短基线（4并发8请求+1预热）：总1429.48ms、5.6req/s、首字p50 54.6ms/p95 57.77ms、376事件、RSS70.1→77.0MiB。RSS含同进程mock/客户端，不是真实模型或长稳容量证明。
-- Windows本地核心非长浏览器回归22文件全部通过；Chrome主回归44项；摘要治理4项；快照恢复5项。
-- 真实Colab Linux x86_64 Node v22.23.5（Python3.13内核驱动）对候选核心实际运行：generation-durability 6、member-limits 1、memory-management 1、summary-failure-usage 1、memory 7、accounts 12，全部退出0。
-- GitHub Actions对候选 `1e9f9e9` 四作业全绿：Windows DPAPI/模型、Backend/onboarding/OTA、Real Chrome E2E、Linux Docker真实Ubuntu容器。之后追加网关单实例锁；最终 `v0.12.1` 提交以发布时实际Actions结果为准。
-- 实际个人数据只读复制临时副本 schema2→4升级：integrity ok，accounts2/conversations3/messages30/events88/活跃可信凭证1保持。未在个人真实库演练，发布安装才正式升级。
-- 未做：后台空闲预压缩与CAS、管理员逐成员额度UI、每job租约心跳失主看门狗、多订阅事件重放、独立负载器长稳/磁盘满/强杀高并发矩阵、类型检查、SBOM、CodeQL、Authenticode签名与内置可信自动桌面更新。
+## 附件
 
-## 交付
-
-`Fufu-Setup-0.12.1.exe`（Windows安装包）、`Fufu-Host-0.12.1-source.tar.gz`（Linux/Docker包，含scripts/docs）、`Fufu-Mobile-0.3.4.apk`（未重打）、`SHA256SUMS.txt`。真实手机由用户验收：本次反馈手机端无问题，记为真实用户验收未发现问题，不称自动化真机证明。
+`Fufu-Setup-0.12.2.exe`、`Fufu-Host-0.12.2-source.tar.gz`（含package-lock/scripts/docs）、`Fufu-Mobile-0.3.4.apk`、`SHA256SUMS.txt`。

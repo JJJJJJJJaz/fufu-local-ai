@@ -4,7 +4,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: fufu-local-ai-host:0.12.1
+    image: fufu-local-ai-host:0.12.2
     container_name: fufu-host
     restart: unless-stopped
     init: true
