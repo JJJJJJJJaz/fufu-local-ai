@@ -326,11 +326,14 @@ export class Store {
     return { content, reasoning, nextCursor, chunkCount: rows.length };
   }
   getGenerationCursor(job) { const row = this.db.prepare('SELECT COALESCE(MAX(id),0) AS cursor FROM generation_chunks WHERE job_id = ?').get(job.id); return Number(row?.cursor || 0); }
-  finishGenerationJob(id, { status, finishReason = null, errorCode = null, errorMessage = null, messageId = null, now = Date.now() }) {
+  finishGenerationJob(id, { status, finishReason = null, errorCode = null, errorMessage = null, messageId = null, now = Date.now(), ownerId = null }) {
     // 终态不再保留第二份回答正文：最终消息（或恢复占位）已经落库，chunks 同时清除。
-    this.db.prepare("UPDATE generation_jobs SET status = ?, finish_reason = ?, error_code = ?, error_message = ?, message_id = ?, updated_at = ?, completed_at = ?, content = '', reasoning = '' WHERE id = ? AND status = 'running'").run(status, finishReason, errorCode, errorMessage, messageId, now, now, id);
-    this.db.prepare('DELETE FROM generation_chunks WHERE job_id = ?').run(id);
+    const result = ownerId ? this.db.prepare("UPDATE generation_jobs SET status = ?, finish_reason = ?, error_code = ?, error_message = ?, message_id = ?, updated_at = ?, completed_at = ?, content = '', reasoning = '' WHERE id = ? AND status = 'running' AND owner_instance_id = ?").run(status, finishReason, errorCode, errorMessage, messageId, now, now, id, ownerId) : this.db.prepare("UPDATE generation_jobs SET status = ?, finish_reason = ?, error_code = ?, error_message = ?, message_id = ?, updated_at = ?, completed_at = ?, content = '', reasoning = '' WHERE id = ? AND status = 'running'").run(status, finishReason, errorCode, errorMessage, messageId, now, now, id);
+    const changed = Number(result.changes || 0);
+    if (changed > 0) this.db.prepare('DELETE FROM generation_chunks WHERE job_id = ?').run(id);
+    return changed;
   }
+  ownsRunningGenerationJob(id, ownerId) { return !!this.db.prepare("SELECT 1 AS owned FROM generation_jobs WHERE id = ? AND status = 'running' AND owner_instance_id = ?").get(id, ownerId); }
   pruneGenerationJobs({ now = Date.now(), retentionMs = 7 * 24 * 60 * 60_000 } = {}) {
     const cutoff = now - Math.max(60_000, retentionMs);
     // 所有已登记终态都按 completed_at 过期清理，包括首次快照前中断、没有 message_id 的 interrupted/failed 行；running 永不清理。
@@ -704,8 +707,9 @@ export class Store {
     return this.db.prepare('UPDATE conversations SET summary = ?, summary_tokens = ?, summary_updated_at = ?, updated_at = ?, memory_revision = memory_revision + 1 WHERE id = ? AND memory_revision = ?').run(summary, summaryTokens, now, now, id, Number(expectedRevision)).changes > 0;
   }
   /** 清除摘要后 until_id 归零，下一轮重新使用全部原始消息；达到压缩阈值时再自动整理。 */
-  clearConversationMemory(id, { now }) {
-    return this.db.prepare("UPDATE conversations SET summary = '', summary_until_id = 0, summary_tokens = 0, summary_updated_at = ?, compressed_count = 0, updated_at = ?, memory_revision = memory_revision + 1 WHERE id = ?").run(now, now, id).changes > 0;
+  clearConversationMemory(id, { now, expectedRevision = null }) {
+    if (expectedRevision === null || expectedRevision === undefined) return this.db.prepare("UPDATE conversations SET summary = '', summary_until_id = 0, summary_tokens = 0, summary_updated_at = ?, compressed_count = 0, updated_at = ?, memory_revision = memory_revision + 1 WHERE id = ?").run(now, now, id).changes > 0;
+    return this.db.prepare("UPDATE conversations SET summary = '', summary_until_id = 0, summary_tokens = 0, summary_updated_at = ?, compressed_count = 0, updated_at = ?, memory_revision = memory_revision + 1 WHERE id = ? AND memory_revision = ?").run(now, now, id, Number(expectedRevision)).changes > 0;
   }
 
   deleteConversation(id) {

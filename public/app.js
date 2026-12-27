@@ -550,7 +550,7 @@ async function clearConversationMemory() {
   if (state.isStreaming) { showToast('正在生成回答，请先停止或等待完成'); return; }
   if (!window.confirm('确定清除当前记忆摘要并恢复全部原始消息作为上下文吗？原始聊天记录不会删除，下一次达到压缩阈值会重新自动整理。')) return;
   try {
-    const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/memory`, { method: 'DELETE' });
+    const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/memory`, { method: 'DELETE', body: { expectedRevision: Number(conv.memory?.revision || 0) } });
     conv.memory = res.memory; renderStats(); saveCache(); showToast('摘要已清除；原始消息保留，下次达到阈值会重建');
   } catch (err) { showToast(err?.message || '清除摘要失败'); }
 }

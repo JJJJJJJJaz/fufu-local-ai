@@ -232,12 +232,18 @@ function createGatewayInner(options = {}) {
   const machineId = crypto.createHash('sha256').update(`jinshan-machine-v1|${machineMaterial}`).digest('hex').slice(0, 32);
   const instanceLockOwner = options.__instanceLockOwner || randomId('owner', 12); let releaseInstanceLock = null; let fixtureSecondary = false;
   fs.mkdirSync(dataDir, { recursive: true });
+  const instanceLockUpdateMs = env.FUFU_INSTANCE_LOCK_UPDATE_MS === undefined ? 5000 : Number(env.FUFU_INSTANCE_LOCK_UPDATE_MS);
+  const instanceLockStaleMs = env.FUFU_INSTANCE_LOCK_STALE_MS === undefined ? 30000 : Number(env.FUFU_INSTANCE_LOCK_STALE_MS);
+  // 心跳必须显著早于别人判定陈旧的阈值，否则持锁者尚在刷新就可能被误回收。非法配置在触碰任何数据之前拒绝。
+  if (!Number.isFinite(instanceLockUpdateMs) || !Number.isFinite(instanceLockStaleMs) || instanceLockUpdateMs < 1000 || instanceLockStaleMs < 5000 || instanceLockStaleMs < instanceLockUpdateMs * 2) {
+    const badLock = new Error('实例锁心跳配置无效：要求 FUFU_INSTANCE_LOCK_UPDATE_MS >= 1000、FUFU_INSTANCE_LOCK_STALE_MS >= 5000，且 stale 至少为 update 的 2 倍。'); badLock.code = 'invalid_instance_lock_config'; throw badLock;
+  }
   const held = heldInstanceLocks.get(dataDir);
   if (held) {
     if (held.machineId !== machineId) fixtureSecondary = true;
     else { const err = new Error('该数据目录已有另一个芙芙主机实例在运行；请先停止旧实例，不能两个进程共享同一数据库。'); err.code = 'gateway_already_running'; throw err; }
   } else {
-    try { releaseInstanceLock = lockfile.lockSync(path.join(dataDir, 'gateway.instance'), { realpath: false, stale: Math.max(5000, Number(env.FUFU_INSTANCE_LOCK_STALE_MS) || 30000), update: Math.max(1000, Number(env.FUFU_INSTANCE_LOCK_UPDATE_MS) || 5000), retries: 0 }); heldInstanceLocks.set(dataDir, { machineId, ownerId: instanceLockOwner, release: releaseInstanceLock }); }
+    try { releaseInstanceLock = lockfile.lockSync(path.join(dataDir, 'gateway.instance'), { realpath: false, stale: instanceLockStaleMs, update: instanceLockUpdateMs, retries: 0 }); heldInstanceLocks.set(dataDir, { machineId, ownerId: instanceLockOwner, release: releaseInstanceLock }); }
     catch (err) { if (err?.code === 'ELOCKED') { const e = new Error('该数据目录已有另一个芙芙主机实例在运行；请先停止旧实例，不能两个进程共享同一数据库。'); e.code = 'gateway_already_running'; throw e; } throw err; }
     try { fs.writeFileSync(path.join(dataDir, 'gateway.lock'), JSON.stringify({ pid: process.pid, ownerId: instanceLockOwner, machineId, startedAt: new Date().toISOString(), port: null }, null, 2) + '\n', 'utf8'); } catch { /* 状态文件仅信息性，权威锁为 proper-lockfile 目录租约 */ }
   }
@@ -257,9 +263,9 @@ function createGatewayInner(options = {}) {
   let shuttingDown = false;
   const instanceOwnerId = randomId('instance', 10);
   const jobLeaseMs = Math.max(3000, Number(env.FUFU_JOB_LEASE_MS) || 30000);
-  const leaseInterval = setInterval(() => { try { const now = Date.now(); store.renewGenerationLeases(instanceOwnerId, now, now + jobLeaseMs); const expired = store.recoverInterruptedGenerations(now, instanceOwnerId); if (expired.length) logger.warn?.('[fufu] expired owner generation leases recovered:', expired.length); } catch (err) { logger.warn?.('[fufu] generation lease watchdog failed:', err?.message || err); } }, Math.max(1000, Math.min(Math.floor(jobLeaseMs / 2), Number(env.FUFU_JOB_LEASE_RENEW_MS) || 5000))); leaseInterval.unref?.();
+  let leaseInterval = null;
+  let maintenanceInterval = null;
   let completedSinceMaintenance = 0;
-  const maintenanceInterval = setInterval(() => { try { store.pruneGenerationJobs({ retentionMs: Math.max(60_000, Number(env.FUFU_JOB_RETENTION_MS) || 7 * 24 * 60 * 60_000) }); store.maintenance(); } catch (err) { logger.warn?.('[fufu] periodic maintenance failed:', err?.message || err); } }, Math.max(5000, Number(env.FUFU_MAINTENANCE_INTERVAL_MS) || 30 * 60_000)); maintenanceInterval.unref?.();
   const forcedAdminTrustedOnly = options.adminTrustedOnly === true || env.FUFU_ADMIN_TRUSTED_ONLY === '1';
   const remoteAdminRequested = options.allowRemoteAdmin === true || env.FUFU_ADMIN_ALLOW_REMOTE === '1';
   let adminTrustedOnly = forcedAdminTrustedOnly;
@@ -302,6 +308,9 @@ function createGatewayInner(options = {}) {
   const seedLegacyAdmin = options.legacyDefaultAdmin === true || (options.legacyDefaultAdmin !== false && isAutomatedFixture);
   const store = new Store(dataDir, { seedLegacyAdmin });
   try { const interrupted = store.recoverInterruptedGenerations(); if (interrupted.length) logger.warn?.('[fufu] interrupted generations recovered:', interrupted.length); } catch (err) { logger.warn?.('[fufu] recover generations failed:', err?.message || err); }
+  // 仅在 Store 构造成功且恢复完成后创建定时器，构造早期抛错不会留下悬空 interval。
+  leaseInterval = setInterval(() => { try { const now = Date.now(); const renewed = store.renewGenerationLeases(instanceOwnerId, now, now + jobLeaseMs); if (renewed < activeGenerations.size) { for (const entry of activeGenerations.values()) { entry.leaseLost = true; try { entry.abort(); } catch { /* ignore */ } } logger.warn?.('[fufu] generation lease lost; aborted local jobs:', activeGenerations.size - renewed); } const expired = store.recoverInterruptedGenerations(now, instanceOwnerId); if (expired.length) logger.warn?.('[fufu] expired owner generation leases recovered:', expired.length); } catch (err) { logger.warn?.('[fufu] generation lease watchdog failed:', err?.message || err); } }, Math.max(1000, Math.min(Math.floor(jobLeaseMs / 2), Number(env.FUFU_JOB_LEASE_RENEW_MS) || 5000))); leaseInterval.unref?.();
+  maintenanceInterval = setInterval(() => { try { store.pruneGenerationJobs({ retentionMs: Math.max(60_000, Number(env.FUFU_JOB_RETENTION_MS) || 7 * 24 * 60 * 60_000) }); store.maintenance(); } catch (err) { logger.warn?.('[fufu] periodic maintenance failed:', err?.message || err); } }, Math.max(5000, Number(env.FUFU_MAINTENANCE_INTERVAL_MS) || 30 * 60_000)); maintenanceInterval.unref?.();
   let needsSetup = store.countAccounts() === 0;
   const bootstrapTokenFile = path.join(dataDir, 'bootstrap-token.txt');
   let bootstrapToken = '';
@@ -914,16 +923,20 @@ function createGatewayInner(options = {}) {
         if (typeof incomingMemoryBody.summary !== 'string') throw new HttpError(400, 'invalid_memory_summary', '摘要必须是文本。');
         const candidateSummary = incomingMemoryBody.summary.trim();
         if (candidateSummary.length > 32000) throw new HttpError(413, 'memory_summary_too_long', '摘要过长，请控制在 32000 字符以内。');
+      } else if (Number(req.headers['content-length'] || 0) > 0 || req.headers['transfer-encoding']) {
+        incomingMemoryBody = await readJson(req, 160000);
       }
       // 必须在所有 await 之后重新检查活跃任务；检查通过后到同步写库之间不得再 await，避免慢请求体覆盖刚开始的生成。
       if (activeGenerations.has(conv.id)) throw new HttpError(409, 'memory_busy', '这段对话正在生成或整理记忆，请停止或等待完成后再编辑摘要。');
-      const now = Date.now(); let action; let nextSummary = incomingMemoryBody ? incomingMemoryBody.summary.trim() : ''; let oldSummary = conv.summary || '';
+      const now = Date.now(); let action; let nextSummary = typeof incomingMemoryBody?.summary === 'string' ? incomingMemoryBody.summary.trim() : ''; let oldSummary = conv.summary || '';
+      const expectedMemoryRevision = incomingMemoryBody && typeof incomingMemoryBody.expectedRevision === 'number' && Number.isInteger(incomingMemoryBody.expectedRevision) ? incomingMemoryBody.expectedRevision : null;
+      const rejectStaleMemory = () => { throw new HttpError(409, 'memory_conflict', '摘要在你操作期间已被其他设备或自动整理更新；本次修改尚未保存，请取消并重新打开后再试。'); };
       if (method === 'POST') {
         if (nextSummary.length > 32000) throw new HttpError(413, 'memory_summary_too_long', '摘要过长，请控制在 32000 字符以内。');
         if (nextSummary) { const expectedRevision = typeof incomingMemoryBody.expectedRevision === 'number' && Number.isInteger(incomingMemoryBody.expectedRevision) ? incomingMemoryBody.expectedRevision : null; const updatedMemory = store.setConversationMemory(conv.id, { summary: nextSummary, summaryTokens: estimateTokens(nextSummary), now, expectedRevision }); if (!updatedMemory && expectedRevision !== null) throw new HttpError(409, 'memory_conflict', '摘要在你编辑期间已被其他操作更新；你的修改尚未保存，请取消并重新打开后再编辑。'); action = 'conversation.memory.edited'; }
-        else { store.clearConversationMemory(conv.id, { now }); action = 'conversation.memory.cleared'; }
+        else { if (!store.clearConversationMemory(conv.id, { now, expectedRevision: expectedMemoryRevision }) && expectedMemoryRevision !== null) rejectStaleMemory(); action = 'conversation.memory.cleared'; }
       } else {
-        store.clearConversationMemory(conv.id, { now }); action = 'conversation.memory.cleared';
+        if (!store.clearConversationMemory(conv.id, { now, expectedRevision: expectedMemoryRevision }) && expectedMemoryRevision !== null) rejectStaleMemory(); action = 'conversation.memory.cleared';
       }
       const updated = store.getConversation(conv.id);
       const digest = (text) => crypto.createHash('sha256').update(String(text || '')).digest('hex').slice(0, 16);
@@ -1250,12 +1263,14 @@ function createGatewayInner(options = {}) {
     // 最终消息 + 任务终态 + 清空增量正文在同一事务，避免双重存储或半完成缝隙。
     store.db.exec('BEGIN IMMEDIATE');
     try {
+      // fencing：最终写消息前在事务内确认 owner 仍拥有 running 任务；失租后绝不追加最终回答。
+      if (!store.ownsRunningGenerationJob(generationJobId, instanceOwnerId)) { const lost = new Error('generation_lease_lost'); lost.code = 'generation_lease_lost'; throw lost; }
       assistantId = store.addMessage({
         conversationId: conv.id, role: 'assistant', content, reasoning, modelId: model.id, now: completedAt,
         elapsedMs, ttftMs, finishReason: outcome === 'aborted' ? 'aborted' : (outcome === 'error' && !finishReason ? 'error' : (finishReason || 'stop')),
         aborted: outcome === 'aborted', errorCode, errorMessage, usage
       });
-      store.finishGenerationJob(generationJobId, { status: jobFinalStatus, finishReason: outcome, errorCode, errorMessage, messageId: assistantId, now: completedAt });
+      if (store.finishGenerationJob(generationJobId, { status: jobFinalStatus, finishReason: outcome, errorCode, errorMessage, messageId: assistantId, now: completedAt, ownerId: instanceOwnerId }) !== 1) { const lost = new Error('generation_lease_lost'); lost.code = 'generation_lease_lost'; throw lost; }
       if (usageReserved > 0) { const mainTokens = Math.max(0, Number(usage?.totalTokens) || 0); const charged = mainTokens + summaryBilledTokens + summaryFailedEstimatedTokens + failedAttemptEstimate; store.settleDailyUsage(account.id, usageDay, usageReserved, charged, completedAt, (usage?.estimated ? mainTokens : 0) + (summaryBilledEstimated ? summaryBilledTokens : 0) + summaryFailedEstimatedTokens + failedAttemptEstimate); }
       store.db.exec('COMMIT'); generationFinalized = true; usageReserved = 0;
     } catch (finalizeErr) { try { store.db.exec('ROLLBACK'); } catch { /* ignore */ } logError('[fufu] finalize generation failed:', finalizeErr?.message || finalizeErr); throw finalizeErr; }
