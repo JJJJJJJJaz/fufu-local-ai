@@ -1525,7 +1525,9 @@ function createGatewayInner(options = {}) {
     }
 
     if (pathname === '/api/admin/admin-devices' && method === 'GET') {
-      const admin = store.getDefaultAdmin(); if (!admin) throw new HttpError(404, 'admin_not_found', '管理员账户不存在。');
+      const admin = store.getDefaultAdmin();
+      // 全新实例尚无管理员是合法初始化状态：管理系统数据读取不能因此整体失败，更不能阻塞独立于账户的模型配置。
+      if (!admin) return sendJson(res, 200, { devices: [], adminUsername: '', adminTrustedOnly, policy: '尚无管理员账户；请先在主机创建管理员。模型配置不依赖管理员账户，可独立完成。' });
       const devices = store.listAdminTrustedCredentials(admin.id).map((c) => ({ id: c.id, name: c.name, algorithm: c.algorithm, createdAt: c.created_at, lastUsedAt: c.last_used_at || null, revokedAt: c.revoked_at || null, active: !c.revoked_at }));
       return sendJson(res, 200, { devices, adminUsername: admin.username, adminTrustedOnly, policy: '管理员可信设备：手机保存不可导出私钥，服务器只存公钥；普通用户仍可用密码登录。' });
     }

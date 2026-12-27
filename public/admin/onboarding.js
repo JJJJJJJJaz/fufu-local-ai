@@ -103,10 +103,10 @@ function welcomeHtml() {
   return `<div class="ob-hero">
       <span class="ob-kicker">FIRST-RUN SETUP · 只需几分钟</span>
       <h2 id="obTitle">欢迎使用芙芙，把电脑变成你的本地 AI 主机</h2>
-      <p class="ob-lead">这是一个只为你自己运行的自托管 AI 服务。下面用三步完成管理员安全、模型连接和手机访问；所有配置只保存在这台电脑上。</p>
+      <p class="ob-lead">这是一个只为你自己运行的自托管 AI 服务。下面完成管理员账户、模型连接和手机访问；所有配置只保存在这台电脑上。全新实例不会预置公开默认账号。</p>
     </div>
     <div class="ob-feature-grid">
-      <article><span class="ob-feature-icon">${ICON.shield}</span><h3>先保护管理员</h3><p>通用版首次安装使用公开的初始密码。向导会先让你为默认管理员设置只有你知道的新密码。</p><em>约 30 秒</em></article>
+      <article><span class="ob-feature-icon">${ICON.shield}</span><h3>先创建／保护管理员</h3><p>全新实例在这里创建唯一管理员，不需要先接入模型；旧实例仍使用公开初始密码时会先要求改密。</p><em>约 30 秒</em></article>
       <article><span class="ob-feature-icon model">${ICON.model}</span><h3>连接你自己的模型</h3><p>可检测本机常见兼容服务，也可填写第三方 API。电脑端会测试真实连通性，密钥用 Windows DPAPI 保存。</p><em>约 1–2 分钟</em></article>
       <article><span class="ob-feature-icon phone">${ICON.phone}</span><h3>让手机找到这台电脑</h3><p>手机通过 HTTPS Funnel 访问时不需要装 VPN。检测电脑的 Tailscale，一键开启后展示网址与二维码。</p><em>可选</em></article>
     </div>
@@ -118,6 +118,18 @@ function securityHtml() {
   const ov = hooks.getOverview();
   const pending = !!ov?.onboarding?.defaultAdminPending;
   const account = currentAccount();
+  if (!account) {
+    return `<div class="ob-hero compact"><span class="ob-kicker">STEP 1 · CREATE THE FIRST ADMIN</span><h2 id="obTitle">先为这台新主机创建唯一管理员</h2><p class="ob-lead">全新实例不会预置公开默认账号或密码。管理员账户与模型配置互不依赖：先在电脑本机创建管理员，不会要求先接入本地模型。</p></div>
+      <div class="ob-alert"><span>${ICON.shield}</span><span>第一步只创建管理员，不测试模型、不下载模型，也不要求任何模型服务在线。创建成功后会进入“连接模型”，可继续配置或稍后处理。</span></div>
+      <form id="obOwnerForm" class="ob-form" autocomplete="off">
+        <div class="field full"><label for="ob-owner-username">管理员用户名 <em>仅保存在这台电脑</em></label><input id="ob-owner-username" name="username" type="text" minlength="1" maxlength="24" autocomplete="username" autocapitalize="none" spellcheck="false" required placeholder="例如：hostadmin（不要使用公开默认账号）"></div>
+        <div class="field full"><label for="ob-owner-password">管理员密码 <em>至少 12 个字符，不能包含用户名或使用常见弱口令</em></label><input id="ob-owner-password" name="password" type="password" minlength="12" maxlength="72" autocomplete="new-password" required placeholder="设置只有你知道的独立长口令"></div>
+        <div class="field full"><label for="ob-owner-confirm">再次确认管理员密码</label><input id="ob-owner-confirm" name="passwordConfirm" type="password" minlength="12" maxlength="72" autocomplete="new-password" required placeholder="再输入一次"></div>
+        <p class="ob-field-note">密码只发送到本机网关并以 scrypt 哈希保存，不会写入日志、截图或模型配置。创建管理员不需要联网、不需要本地模型，也不会消耗 tokens。</p>
+        ${errHtml()}
+        <div class="ob-actions"><button class="btn ghost" type="button" data-ob="back">${ICON.back}上一步</button><span class="spacer"></span><button class="btn primary" type="submit" ${s.busy ? 'disabled' : ''}>${busyLabel('创建管理员并继续连接模型')} ${ICON.arrow}</button></div>
+      </form>`;
+  }
   if (!pending || !account) {
     return `<div class="ob-hero compact"><span class="ob-kicker">STEP 1 · ADMIN SECURITY</span><h2 id="obTitle">管理员账户已经受保护</h2><p class="ob-lead">默认管理员的初始密码已经不再是公开默认值，无需重复设置。</p></div>
       <div class="ob-success">${ICON.check}<div><strong>管理员安全检查通过</strong><p>你仍可在“账户与设备”中随时重置密码、添加管理员或撤销设备。</p></div></div>
@@ -216,7 +228,7 @@ function finishHtml() {
   const url = activePublicUrl();
   return `<div class="ob-hero compact center"><span class="ob-finish-mark">${ICON.check}</span><span class="ob-kicker">SETUP SUMMARY</span><h2 id="obTitle">芙芙已经准备好了，这是你的配置清单</h2><p class="ob-lead">需要调整时随时可在控制台继续；向导不会锁定任何功能。</p></div>
     <div class="ob-summary">
-      <div class="ob-summary-row ${pending ? 'warn' : 'ok'}"><span>${pending ? ICON.warn : ICON.check}</span><div><strong>管理员安全</strong><p>${pending ? '仍在使用公开的初始密码，请回上一步修改，或至少立即改密。' : '管理员初始密码已更新。'}</p></div>${pending ? '<button class="ob-link" type="button" data-ob="goto" data-step="1">去设置</button>' : ''}</div>
+      <div class="ob-summary-row ${pending ? 'warn' : 'ok'}"><span>${pending ? ICON.warn : ICON.check}</span><div><strong>管理员安全</strong><p>${pending ? '仍在使用公开的初始密码，请回上一步修改，或至少立即改密。' : '唯一管理员已创建或密码已更新。'}</p></div>${pending ? '<button class="ob-link" type="button" data-ob="goto" data-step="1">去设置</button>' : ''}</div>
       <div class="ob-summary-row ${modelOk ? 'ok' : 'warn'}"><span>${modelOk ? ICON.check : ICON.warn}</span><div><strong>模型连接</strong><p>${modelOk ? `已配置：${esc(configured.name)} · ${esc(configured.model)}${s.testResult?.ok ? ' · 本次测试通过' : ''}` : '仍是占位配置或没有启用的模型，手机现在无法正常聊天。'}</p></div>${modelOk ? '' : '<button class="ob-link" type="button" data-ob="goto" data-step="2">去配置</button>'}</div>
       <div class="ob-summary-row ${url ? 'ok' : 'warn'}"><span>${url ? ICON.check : ICON.warn}</span><div><strong>手机访问</strong><p>${url ? `HTTPS 入口：${esc(url)}` : '尚未开启公网入口；目前仅这台电脑可以打开控制台，可稍后再开启 Funnel。'}</p></div>${url ? '' : '<button class="ob-link" type="button" data-ob="goto" data-step="3">去开启</button>'}</div>
     </div>
@@ -289,6 +301,22 @@ async function submitSecurity(form) {
     s.busy = false; s.securityDone = true; hooks.toast('管理员密码已更新，旧登录会话已撤销');
     await go(2);
   } catch (err) { s.busy = false; error(err?.message || '更新管理员密码失败'); }
+}
+
+async function submitOwner(form) {
+  if (s.busy) return;
+  const f = new FormData(form); const username = String(f.get('username') || '').trim(); const password = String(f.get('password') || ''); const confirm = String(f.get('passwordConfirm') || '');
+  if (!username) return error('请输入管理员用户名。');
+  if (password.length < 12) return error('管理员密码至少需要 12 个字符。');
+  if (password !== confirm) return error('两次输入的管理员密码不一致。');
+  if (password.toLowerCase() === 'admin123456' || password.toLowerCase().includes(username.toLowerCase())) return error('管理员密码不能包含用户名或使用公开初始密码。');
+  s.busy = true; s.error = ''; render();
+  try {
+    await hooks.api('/api/setup/owner', { method: 'POST', body: { username, password, passwordConfirm: confirm } });
+    await hooks.refreshData({ silent: true });
+    s.busy = false; s.securityDone = true; hooks.toast('主机管理员已创建；无需接入模型即可继续下一步');
+    await go(2);
+  } catch (err) { s.busy = false; error(err?.message || '创建管理员失败，请检查用户名和密码要求'); }
 }
 
 async function submitModel(form) {
@@ -385,6 +413,7 @@ function onInput(e) {
 
 async function onSubmit(e) {
   if (e.target.id === 'obSecurityForm') { e.preventDefault(); await submitSecurity(e.target); }
+  else if (e.target.id === 'obOwnerForm') { e.preventDefault(); await submitOwner(e.target); }
   else if (e.target.id === 'obModelForm') { e.preventDefault(); await submitModel(e.target); }
 }
 
