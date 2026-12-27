@@ -78,10 +78,15 @@ async function main() {
   const dPkg = JSON.parse(fs.readFileSync(path.join(DESKTOP, 'package.json'), 'utf8'));
   delete dPkg.devDependencies; delete dPkg.scripts;
   fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify(dPkg, null, 2) + '\n', 'utf8');
-  // 随包网关（无第三方运行时 npm 依赖）
+  // 随包网关：包含根 package-lock 固定的生产依赖闭包（proper-lockfile 跨平台单实例租约及其传递依赖）。
   fs.copyFileSync(path.join(REPO, 'server.mjs'), path.join(appDir, 'server.mjs'));
   copy(path.join(REPO, 'src'), path.join(appDir, 'src'));
   copy(path.join(REPO, 'public'), path.join(appDir, 'public'));
+  for (const dep of ['proper-lockfile', 'graceful-fs', 'retry', 'signal-exit']) {
+    const from = path.join(REPO, 'node_modules', dep);
+    if (!fs.existsSync(from)) throw new Error(`缺少生产运行时依赖 ${dep}，请先在仓库执行 npm ci --omit=dev`);
+    copy(from, path.join(appDir, 'node_modules', dep));
+  }
   const docFiles = ['LICENSE', 'README.md', 'PROJECT.md', 'COMMERCIAL-LICENSE.md', 'CLA.md', 'CONTRIBUTING.md', 'SECURITY.md', 'SECURITY_REVIEW_GUIDE.md', 'docs/THREAT_MODEL.md', 'docs/SUPPORT_MATRIX.md', 'docs/AUTO_UPDATE_THREAT_MODEL.md'];
   for (const dest of [appDir, STAGE]) for (const f of docFiles) {
     const src = path.join(REPO, f);
