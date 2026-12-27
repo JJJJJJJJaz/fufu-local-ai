@@ -76,6 +76,7 @@ export async function startMockUpstream({ port = 0, apiKey = MOCK_API_KEY } = {}
       const isSummaryRequest = body.messages?.length === 2 && firstSystem.includes('对话记忆整理器') && String(body.messages?.[1]?.content || '').includes('fufu-untrusted-history-data');
       if (isSummaryRequest) {
         state.summaryRequests.push({ body, auth: req.headers.authorization, receivedAt: Date.now() });
+        if (state.summaryGate) await state.summaryGate;
         const summaryMode = state.summaryMode || 'normal';
         if (summaryMode === 'error500') {
           res.writeHead(500, { 'Content-Type': 'application/json' });
