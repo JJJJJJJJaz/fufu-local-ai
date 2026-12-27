@@ -989,7 +989,7 @@ function createGatewayInner(options = {}) {
     const memberDailyLimit = Math.max(0, Math.floor(Number(env.FUFU_MEMBER_DAILY_TOKEN_LIMIT) || 0));
     const memberConcurrency = Math.max(0, Math.floor(Number(env.FUFU_MEMBER_CONCURRENCY) || 0));
     const memberModels = String(env.FUFU_MEMBER_MODELS || '').split(',').map((s) => s.trim()).filter(Boolean);
-    let usageReserved = 0; let usageDay = null; let summaryBilledTokens = 0; let summaryBilledEstimated = false; let summaryFailedEstimatedTokens = 0; let failedAttemptEstimate = 0; let retryEstimatedTokens = 0;
+    let usageReserved = 0; let usageDay = null; let summaryBilledTokens = 0; let summaryBilledEstimated = false; let summaryFailedEstimatedTokens = 0; let failedAttemptEstimate = 0; let retryEstimatedTokens = 0; let memberOutputCap = null;
     let usage = null;
     if (isMember && memberConcurrency > 0 && [...activeGenerations.values()].filter((e) => e.accountId === account.id).length >= memberConcurrency) throw new HttpError(429, 'account_concurrency_limit', '该账户正在生成的任务已达上限，请等待完成或停止后再试。');
     const now = Date.now();
@@ -1053,8 +1053,12 @@ function createGatewayInner(options = {}) {
       // 预留输出预算 + 对当前摘要与有效历史/输入的保守估算（可配置系数），并发不能同时挤占同一份额度。
       const estimateFactor = Math.min(4, Math.max(1, Number(env.FUFU_TOKEN_ESTIMATE_FACTOR) || 1.25));
       const promptEstimate = estimateOutboundTokens(conv.summary || '', validMemoryRows(store.getMessagesAfter(conv.id, conv.summary_until_id || 0)));
-      const desired = Math.max(1, Math.floor(Number(model.maxTokens) || 1024)) + Math.ceil(promptEstimate * estimateFactor);
-      usageReserved = Math.min(memberDailyLimit, desired, available);
+      const configuredOutput = Math.max(1, Math.floor(Number(model.maxTokens) || 1024)); const promptBudget = Math.ceil(promptEstimate * estimateFactor);
+      // 额度边缘按剩余可用预算收紧输出上限；若连保守输入预算都不足则拒绝准入，避免明知会透支仍发起请求。
+      const affordableOutput = available - promptBudget;
+      if (affordableOutput < 1) throw new HttpError(429, 'member_daily_token_limit', `该账户今日剩余额度不足（约需预留 ${promptBudget} 输入 tokens，剩余 ${available}），请明天再试或联系管理员。`);
+      memberOutputCap = Math.min(configuredOutput, affordableOutput);
+      usageReserved = promptBudget + memberOutputCap;
       store.reserveDailyUsage(account.id, usageDay, usageReserved, generationStartedAt);
     }
     if (!store.startGenerationJob({ id: generationJobId, conversationId: conv.id, accountId: account.id, modelId: model.id, now: generationStartedAt, ownerId: instanceOwnerId, leaseUntil: generationStartedAt + jobLeaseMs })) throw new HttpError(409, 'generation_in_progress', '这段对话正在生成回答，不能同时提交两条。');
@@ -1193,7 +1197,7 @@ function createGatewayInner(options = {}) {
     }
 
     const dynamicMaxTokens = computeDynamicMaxTokens({ model, outboundMessages, contextWindow });
-    const requestModel = { ...model, maxTokens: dynamicMaxTokens };
+    const requestModel = { ...model, maxTokens: memberOutputCap === null ? dynamicMaxTokens : Math.max(1, Math.min(dynamicMaxTokens, memberOutputCap)) };
     const started = performance.now();
     let content = '';
     let reasoning = '';
