@@ -555,7 +555,7 @@ function modelsHtml() {
         <div class="model-detail-grid">
           <div class="detail-item"><span>API 地址</span><strong class="mono">${esc(m.baseUrl)}</strong></div>
           <div class="detail-item"><span>上下文窗口 / 最大输出</span><strong>${fmtNum(m.contextWindow)} / ${fmtNum(m.maxTokens)} tokens</strong></div>
-          <div class="detail-item"><span>采样参数</span><strong>temperature ${m.temperature} · top_p ${m.topP}</strong></div>
+          <div class="detail-item"><span>采样参数</span><strong>temperature ${m.temperature} · top_p ${m.topP}</strong><small>深度思考控制：${esc(m.thinkingControl || '未声明')}</small></div>
           <div class="detail-item"><span>API Key</span><strong class="${m.hasApiKey ? 'key-ok' : 'key-none'}">${keyLabel}</strong></div>
           <div class="detail-item"><span>上下文自动压缩</span><strong class="${m.autoCompress !== false ? 'key-ok' : 'key-none'}">${m.autoCompress !== false ? `开启 · ${Math.round((Number(m.compressThreshold) || 0.65) * 100)}% 触发` : '关闭'}</strong></div>
           <div class="detail-item"><span>保留最近原文 / 摘要上限</span><strong>${fmtCompact(m.compressRecentTokens || 12288)} / ${fmtNum(m.summaryMaxTokens || 2048)} tokens</strong></div>
@@ -578,7 +578,7 @@ function openModelModal(id = null) {
   const m = id ? state.models.find((x) => x.id === id) : null;
   state.modal = { type: 'model', id: m?.id || null };
   const isLocal = m ? m.kind === 'local' : false;
-  const v = m || { name: '', kind: 'thirdparty', baseUrl: '', model: '', contextWindow: 32768, maxTokens: 16384, temperature: 0.7, topP: 0.8, enabled: true, isDefault: false, reasoning: true, autoCompress: true, compressThreshold: 0.65, compressRecentTokens: 12288, summaryMaxTokens: 2048 };
+  const v = m || { name: '', kind: 'thirdparty', baseUrl: '', model: '', contextWindow: 32768, maxTokens: 16384, temperature: 0.7, topP: 0.8, enabled: true, isDefault: false, reasoning: true, autoCompress: true, compressThreshold: 0.65, compressRecentTokens: 12288, summaryMaxTokens: 2048, thinkingControl: '' };
   els.modalRoot.innerHTML = `<div class="modal-backdrop" data-modal-backdrop>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modelModalTitle">
       <div class="modal-head">
@@ -600,6 +600,11 @@ function openModelModal(id = null) {
             <div class="field"><label for="mf-threshold">自动压缩触发阈值 <em>0.30 – 0.90</em></label><input id="mf-threshold" name="compressThreshold" type="number" min="0.3" max="0.9" step="0.01" value="${Number(v.compressThreshold ?? 0.65)}"></div>
             <div class="field"><label for="mf-recent">保留最近原文 <em>tokens</em></label><input id="mf-recent" name="compressRecentTokens" type="number" min="256" max="1000000" step="1" value="${Number(v.compressRecentTokens ?? 12288)}"></div>
             <div class="field"><label for="mf-summary-max">记忆摘要上限 <em>tokens</em></label><input id="mf-summary-max" name="summaryMaxTokens" type="number" min="256" max="8192" step="1" value="${Number(v.summaryMaxTokens ?? 2048)}"></div>
+            <div class="field"><label for="mf-thinkingControl">深度思考控制协议 <em>仅真实支持时选择</em></label><select id="mf-thinkingControl" name="thinkingControl">
+              <option value="" ${!v.thinkingControl ? 'selected' : ''}>未声明 · 手机端不显示开关，不发送额外参数</option>
+              <option value="reasoning_effort" ${v.thinkingControl === 'reasoning_effort' ? 'selected' : ''}>reasoning_effort · 开启 high / 关闭 none（Strata／部分兼容网关）</option>
+              <option value="enable_thinking" ${v.thinkingControl === 'enable_thinking' ? 'selected' : ''}>chat_template_kwargs.enable_thinking · true/false（Qwen模板兼容网关）</option>
+            </select><small>只转换本轮显式开关；开启通常更慢、更耗 tokens。未声明或协议错误可能被上游忽略或报400。</small></div>
             <div class="check-row">
               <label class="check"><input id="mf-enabled" name="enabled" type="checkbox" ${v.enabled ? 'checked' : ''}>开放给手机使用</label>
               <label class="check"><input id="mf-default" name="isDefault" type="checkbox" ${v.isDefault ? 'checked' : ''}>设为默认模型</label>
@@ -1381,6 +1386,7 @@ async function handleModalSubmit(e) {
     enabled: f.get('enabled') === 'on',
     isDefault: f.get('isDefault') === 'on',
     reasoning: f.get('reasoning') === 'on',
+    thinkingControl: String(f.get('thinkingControl') || ''),
     autoCompress: f.get('autoCompress') === 'on',
     compressThreshold: Number(f.get('compressThreshold')),
     compressRecentTokens: Number(f.get('compressRecentTokens')),
