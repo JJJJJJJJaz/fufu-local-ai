@@ -493,6 +493,17 @@
   </div>
 
   <noscript>芙芙需要启用 JavaScript 才能使用。</noscript>
+  <div id="memoryEditorOverlay" class="overlay sheet-overlay" hidden></div>
+  <section id="memoryEditorDialog" class="sheet memory-editor-sheet" role="dialog" aria-modal="true" aria-labelledby="memoryEditorTitle" aria-describedby="memoryEditorHint" hidden>
+    <div class="sheet-grip"></div>
+    <div class="sheet-head"><div><p class="sheet-kicker">MEMORY GOVERNANCE</p><h2 id="memoryEditorTitle">编辑历史背景摘要</h2></div><button id="memoryEditorClose" class="icon-button sheet-close" type="button" aria-label="关闭摘要编辑">×</button></div>
+    <p id="memoryEditorHint" class="memory-editor-hint">这里编辑的是模型后续使用的历史背景，不是当前指令；不会删除原始聊天记录。留空保存等同清除摘要，下次达到阈值后重新整理。</p>
+    <label class="memory-editor-label" for="memoryEditorText">摘要内容（支持多行 Markdown）</label>
+    <textarea id="memoryEditorText" class="memory-editor-text" rows="12" maxlength="32000" spellcheck="false" aria-describedby="memoryEditorCount memoryEditorError"></textarea>
+    <div class="memory-editor-meta"><span id="memoryEditorCount">0 / 32000</span><span id="memoryEditorDirty" hidden>尚未保存</span></div>
+    <p id="memoryEditorError" class="memory-editor-error" role="alert" hidden></p>
+    <div class="memory-editor-buttons"><button id="memoryEditorCancel" type="button" class="secondary-button">取消</button><button id="memoryEditorReset" type="button" class="secondary-button">撤销本次修改</button><button id="memoryEditorSave" type="button" class="primary-button">保存摘要</button></div>
+  </section>
   <script type="module" src="/app.js"></script>
 </body>
 </html>

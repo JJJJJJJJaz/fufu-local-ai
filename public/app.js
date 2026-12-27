@@ -538,17 +538,13 @@ function renderStatsSheet() {
     els.memoryStats.innerHTML = '';
   }
 }
-async function editConversationMemory() {
-  const conv = getActive(); if (!conv || !conv.id || conv.id.startsWith('local_')) return;
-  if (state.isStreaming) { showToast('正在生成回答，请先停止或等待完成'); return; }
-  const current = conv.memory?.summary || '';
-  const next = window.prompt('编辑模型使用的历史背景摘要（最多 32000 字符）。它只作背景资料，不会删除原始消息；留空并确定将清除摘要。', current);
-  if (next === null) return;
-  try {
-    const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/memory`, { method: 'POST', body: { summary: next } });
-    conv.memory = res.memory; renderStats(); saveCache(); showToast(res.memory.summary ? '记忆摘要已更新，下一轮生效' : '摘要已清除，原始消息将在后续上下文恢复使用');
-  } catch (err) { showToast(err?.message || '更新摘要失败'); }
-}
+let memoryEditorInitial = ''; let memoryEditorSaving = false; let memoryEditorConvId = null;
+function memoryEditorNodes() { return { overlay: document.getElementById('memoryEditorOverlay'), dialog: document.getElementById('memoryEditorDialog'), input: document.getElementById('memoryEditorText'), count: document.getElementById('memoryEditorCount'), dirty: document.getElementById('memoryEditorDirty'), error: document.getElementById('memoryEditorError'), save: document.getElementById('memoryEditorSave'), reset: document.getElementById('memoryEditorReset'), cancel: document.getElementById('memoryEditorCancel'), close: document.getElementById('memoryEditorClose') }; }
+function updateMemoryEditor() { const n = memoryEditorNodes(); if (!n.input) return; n.count.textContent = `${n.input.value.length} / 32000`; const dirty = n.input.value !== memoryEditorInitial; n.dirty.hidden = !dirty; n.reset.disabled = memoryEditorSaving || !dirty; n.save.disabled = memoryEditorSaving; n.cancel.disabled = memoryEditorSaving; n.close.disabled = memoryEditorSaving; n.input.readOnly = memoryEditorSaving; n.save.textContent = memoryEditorSaving ? '正在保存…' : '保存摘要'; }
+function setMemoryEditorError(message = '') { const n = memoryEditorNodes(); n.error.hidden = !message; n.error.textContent = message; }
+function closeMemoryEditor(force = false) { const n = memoryEditorNodes(); if (!n.dialog || n.dialog.hidden || memoryEditorSaving) return false; if (!force && n.input.value !== memoryEditorInitial && !window.confirm('摘要还有未保存的修改，确定放弃吗？')) return false; n.dialog.hidden = true; n.overlay.hidden = true; memoryEditorConvId = null; setMemoryEditorError(''); return true; }
+function editConversationMemory() { const conv = getActive(); if (!conv || !conv.id || conv.id.startsWith('local_')) return; if (state.isStreaming) { showToast('正在生成回答，请先停止或等待完成'); return; } const n = memoryEditorNodes(); memoryEditorConvId = conv.id; memoryEditorInitial = conv.memory?.summary || ''; n.input.value = memoryEditorInitial; setMemoryEditorError(''); memoryEditorSaving = false; updateMemoryEditor(); n.overlay.hidden = false; n.dialog.hidden = false; n.input.setCustomValidity(''); requestAnimationFrame(() => { try { n.input.focus({ preventScroll: true }); n.input.setSelectionRange(0, 0); n.input.scrollTop = 0; } catch { /* ignore */ } }); }
+async function saveMemoryEditor() { if (memoryEditorSaving) return; const n = memoryEditorNodes(); const value = n.input.value; if (value.length > 32000) { setMemoryEditorError('摘要过长，请控制在 32000 字符以内。'); return; } const conv = state.conversations.find((c) => c.id === memoryEditorConvId); if (!conv) { setMemoryEditorError('对话已不在当前列表，无法保存。'); return; } memoryEditorSaving = true; setMemoryEditorError(''); updateMemoryEditor(); try { const res = await api(`/api/conversations/${encodeURIComponent(conv.id)}/memory`, { method: 'POST', body: { summary: value } }); conv.memory = res.memory; if (state.activeId === conv.id) renderStats(); saveCache(); memoryEditorSaving = false; memoryEditorInitial = value; closeMemoryEditor(true); showToast(res.memory.summary ? '记忆摘要已更新，下一轮生效' : '摘要已清除，原始消息将在后续上下文恢复使用'); } catch (err) { memoryEditorSaving = false; setMemoryEditorError(err?.code === 'memory_busy' ? '这段对话刚刚开始生成或整理，未保存你的修改；请等待完成后再试。' : (err?.message || '更新摘要失败，修改仍保留在编辑框。')); updateMemoryEditor(); if (['auth_failed', 'auth_required', 'device_auth_required', 'device_auth_failed', 'admin_trusted_device_required'].includes(err?.code)) authLost(); } }
 async function clearConversationMemory() {
   const conv = getActive(); if (!conv || !conv.id || conv.id.startsWith('local_')) return;
   if (state.isStreaming) { showToast('正在生成回答，请先停止或等待完成'); return; }
@@ -2112,3 +2108,7 @@ async function boot() {
 }
 
 boot();
+
+// 摘要编辑弹层：独立控件，不依赖单行 window.prompt；关闭时保留未保存文本直到用户确认。
+for (const [id, event, handler] of [['memoryEditorInput', 'input', updateMemoryEditor], ['memoryEditorText', 'input', updateMemoryEditor], ['memoryEditorReset', 'click', () => { const n = memoryEditorNodes(); n.input.value = memoryEditorInitial; setMemoryEditorError(''); updateMemoryEditor(); n.input.focus(); }], ['memoryEditorCancel', 'click', () => closeMemoryEditor(false)], ['memoryEditorClose', 'click', () => closeMemoryEditor(false)], ['memoryEditorOverlay', 'click', () => closeMemoryEditor(false)], ['memoryEditorSave', 'click', saveMemoryEditor]]) { const el = document.getElementById(id); if (el) el.addEventListener(event, handler); }
+document.addEventListener('keydown', (event) => { if (event.key !== 'Escape') return; const n = memoryEditorNodes(); if (!n.dialog || n.dialog.hidden) return; event.preventDefault(); closeMemoryEditor(false); });
