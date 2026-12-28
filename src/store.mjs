@@ -841,6 +841,16 @@ export class Store {
     const events = this.db.prepare('SELECT * FROM events ORDER BY id').all();
     return { exportedAt: new Date().toISOString(), accounts, devices, conversations, messages, events };
   }
+  createImageTask({ id, jobId = null, conversationId, accountId, prompt = '', negativePrompt = '', aspect = null, seed = null, width = null, height = null, now = Date.now() }) {
+    this.db.prepare('INSERT INTO image_tasks(id,job_id,conversation_id,account_id,status,prompt,negative_prompt,aspect,seed,width,height,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id, jobId, conversationId, accountId, 'submitting', prompt, negativePrompt, aspect, seed, width, height, now, now);
+    return this.getImageTask(id);
+  }
+  getImageTask(id) { return this.db.prepare('SELECT * FROM image_tasks WHERE id = ?').get(id) || null; }
+  updateImageTask(id, patch = {}) {
+    const allowed = ['status', 'prompt', 'negative_prompt', 'aspect', 'seed', 'width', 'height', 'comfy_prompt_id', 'file', 'mime', 'sha256', 'bytes', 'error_code', 'error_message', 'completed_at'];
+    const keys = Object.keys(patch).filter((k) => allowed.includes(k)); if (!keys.length) return this.getImageTask(id);
+    const now = Date.now(); this.db.prepare(`UPDATE image_tasks SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(...keys.map((k) => patch[k]), now, id); return this.getImageTask(id);
+  }
 }
 
 export function publicMessage(row) {

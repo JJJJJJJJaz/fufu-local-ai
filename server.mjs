@@ -967,6 +967,13 @@ function createGatewayInner(options = {}) {
       }
     }
 
+    m = /^\/api\/images\/(img_[a-f0-9]+)$/.exec(pathname);
+    if (m && method === 'GET') {
+      const session = authSession(req); const task = store.db.prepare("SELECT * FROM image_tasks WHERE file LIKE ? AND account_id = ? AND status = 'succeeded'").get('%/' + m[1] + '.%', session.account.id);
+      if (!task) throw new HttpError(404, 'image_not_found', '图片不存在或不属于当前账户。'); const file = path.resolve(dataDir, task.file);
+      if (!file.startsWith(path.resolve(dataDir, 'generated-images') + path.sep) || !fs.existsSync(file)) throw new HttpError(404, 'image_not_found', '图片文件不存在。');
+      const bytes = fs.readFileSync(file); res.writeHead(200, baseHeaders({ 'Content-Type': task.mime || 'application/octet-stream', 'Content-Length': String(bytes.length), 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' })); return res.end(bytes);
+    }
     m = /^\/api\/conversations\/([A-Za-z0-9_]+)\/memory$/.exec(pathname);
     if (m && (method === 'POST' || method === 'DELETE')) {
       const session = authSession(req); const conv = requireOwnedConversation(m[1], session.account.id);
