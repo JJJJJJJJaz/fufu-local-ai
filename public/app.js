@@ -584,6 +584,9 @@ function assistantCardBody(msg, index, open = false) {
     parts.push(`<div class="error-box ${msg.content || msg.reasoning ? 'partial' : ''}">${ICON.alert}<div><strong>没能完成这次回答</strong><span>${escapeHtml(msg.errorMessage)}</span></div></div>`);
   }
   if (msg.aborted && !msg.pending) parts.push('<div class="aborted-note">■ 已停止生成</div>');
+  if (msg.imageProgress && live) parts.push(`<div class="image-progress" role="status"><span class="typing-dots"><i></i><i></i><i></i></span><span>${escapeHtml(msg.imageProgress)}</span></div>`);
+  if (Array.isArray(msg.images) && msg.images.length) parts.push(`<div class="generated-images">${msg.images.map((img) => `<button type="button" class="generated-image-open" data-action="open-generated-image" data-src="${escapeHtml(img.url || ('/api/images/' + img.id))}" title="点击查看大图"><img data-fufu-image="${escapeHtml(img.id)}" alt="${escapeHtml(img.prompt || '本机生成的图片')}" loading="lazy"><span>点击放大 · ${escapeHtml(String(img.width || ''))} × ${escapeHtml(String(img.height || ''))}</span></button>`).join('')}</div>`);
+  if (msg.imageWarning && !live) parts.push(`<div class="compression-warning">${escapeHtml(msg.imageWarning)}</div>`);
   const conv = getActive();
   const isLastAssistant = conv && index === lastAssistantIndex(conv) && index === conv.messages.length - 1;
   if (!live) {
@@ -641,6 +644,7 @@ function renderMessages({ keepScroll = false } = {}) {
   els.messages.hidden = false;
   const atBottom = state.nearBottom;
   els.messages.innerHTML = memoryBannerHtml(conv) + conv.messages.map((m, i) => messageHtml(m, i)).join('');
+  hydrateGeneratedImages(els.messages);
   if (!keepScroll || atBottom) scrollToBottom(false);
   renderStats();
   updateJumpButton();
@@ -661,6 +665,7 @@ function updateAssistantDom(conv, assistant) {
   if (!card) return;
   const open = !!card.querySelector('.reasoning')?.open;
   card.innerHTML = assistantCardBody(assistant, index, open);
+  hydrateGeneratedImages(card);
   if (state.nearBottom) scrollToBottom(false);
 }
 function scrollToBottom(force = false) {
@@ -1078,13 +1083,19 @@ function handleChatEvent(ev, conv, assistant) {
   } else if (ev.type === 'usage') {
     assistant.usage = ev.usage;
     scheduleAssistantUpdate(conv, assistant);
+  } else if (ev.type === 'image') {
+    if (ev.phase === 'done' && ev.image) { assistant.images = [...(assistant.images || []), ev.image]; assistant.imageProgress = null; }
+    else if (ev.phase === 'failed') { assistant.imageProgress = null; assistant.imageWarning = ev.message || '本机图片生成失败。'; }
+    else { assistant.imageProgress = ev.message || (ev.phase === 'planning' ? '正在判断是否需要生图并整理画面提示词…' : ev.phase === 'queued' ? '图片任务已进入本机绘图队列…' : '已暂停对话任务，正在生成本地图片…'); }
+    scheduleAssistantUpdate(conv, assistant);
   } else if (ev.type === 'done') {
     const rec = ev.message || {};
     Object.assign(assistant, {
       id: rec.id, content: rec.content ?? assistant.content, reasoning: rec.reasoning ?? assistant.reasoning,
       usage: rec.usage ?? assistant.usage ?? null, elapsedMs: rec.elapsedMs ?? null, ttftMs: rec.ttftMs ?? null,
-      finishReason: rec.finishReason || 'stop', errorCode: null, errorMessage: null, aborted: false, pending: false, createdAt: rec.createdAt
+      finishReason: rec.finishReason || 'stop', errorCode: null, errorMessage: null, aborted: false, pending: false, createdAt: rec.createdAt, images: rec.images ?? assistant.images ?? []
     });
+    assistant.imageProgress = null;
     if (ev.conversation) {
       conv.title = ev.conversation.title || conv.title;
       conv.modelId = ev.conversation.modelId || conv.modelId;
@@ -2111,4 +2122,7 @@ for (const [id, event, handler] of [['memoryEditorInput', 'input', updateMemoryE
 document.addEventListener('keydown', (event) => { if (event.key !== 'Escape') return; const n = memoryEditorNodes(); if (!n.dialog || n.dialog.hidden) return; event.preventDefault(); closeMemoryEditor(false); });
 
 document.getElementById('thinkingToggle')?.addEventListener('click', () => { const model = activeModel(); if (!model?.thinkingControl) return; state.thinkingDeep = !state.thinkingDeep; updateSendState(); try { showToast(state.thinkingDeep ? '深度思考已开启：本轮按模型配置的强思考参数请求，可能更慢并消耗更多 tokens' : '深度思考已关闭：本轮使用默认思考参数'); } catch { /* ignore */ } });
-
+
+const generatedImageUrls = new Map();
+async function hydrateGeneratedImages(root) { for (const img of root.querySelectorAll('img[data-fufu-image]')) { const id=img.dataset.fufuImage; if(!id||img.dataset.loadingStarted)continue; img.dataset.loadingStarted='1'; try{let url=generatedImageUrls.get(id);if(!url){const r=await fetch('/api/images/'+encodeURIComponent(id),{headers:{Authorization:'Bearer '+state.token}});if(!r.ok)throw new Error('image '+r.status);url=URL.createObjectURL(await r.blob());generatedImageUrls.set(id,url);}img.src=url;img.closest('.generated-image-open')?.setAttribute('data-src',url);}catch{img.alt='图片暂时无法读取';} } }
+document.addEventListener('click',e=>{const b=e.target.closest?.('.generated-image-open');if(!b||!b.dataset.src)return;const w=window.open(b.dataset.src,'_blank','noopener');if(!w)showToast('请允许弹出窗口以查看大图');});

@@ -1057,3 +1057,9 @@ svg { display: block; }
 .thinking-toggle { flex: none; align-self: flex-end; min-height: 34px; margin: 3px 0 3px 4px; padding: 0 11px; border-radius: 999px; border: 1px solid rgba(46,125,112,.35); background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
 .thinking-toggle.active { background: var(--moss, #2e7d70); color: #fff; border-color: transparent; font-weight: 600; }
 .thinking-toggle[hidden] { display: none; }
+
+.generated-images { display:flex; flex-wrap:wrap; gap:10px; margin:10px 0; }
+.generated-image-open { display:block; padding:0; border:1px solid var(--line-strong); border-radius:14px; overflow:hidden; background:var(--surface-soft); cursor:zoom-in; max-width:100%; text-align:left; }
+.generated-image-open img { display:block; width:auto; max-width:min(100%,360px); max-height:420px; object-fit:contain; background:rgba(0,0,0,.08); }
+.generated-image-open span { display:block; padding:6px 9px; font-size:11px; color:var(--muted); }
+.image-progress { display:flex; align-items:center; gap:8px; margin-top:8px; padding:9px 11px; border-radius:11px; background:var(--surface-soft); color:var(--ink-soft); font-size:12px; line-height:1.55; }
