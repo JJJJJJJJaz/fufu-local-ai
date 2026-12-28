@@ -9,7 +9,7 @@ function parseJson(value) {
   try { return JSON.parse(value); } catch { return null; }
 }
 
-export const SUPPORTED_SCHEMA_VERSION = 6;
+export const SUPPORTED_SCHEMA_VERSION = 7;
 export class Store {
   constructor(dataDir, options = {}) {
     fs.mkdirSync(dataDir, { recursive: true });
@@ -45,7 +45,8 @@ export class Store {
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (4, strftime('%s','now') * 1000);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (5, strftime('%s','now') * 1000);
       INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (6, strftime('%s','now') * 1000);
-      PRAGMA user_version = 6;`);
+      INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (7, strftime('%s','now') * 1000);
+      PRAGMA user_version = 7;`);
     // v0.12 本地工作树 schema3 已存在 usage_daily；补充“估算用量”列，不丢已有账本。
     if (!this.db.prepare('PRAGMA table_info(usage_daily)').all().some((c) => c.name === 'estimated_tokens')) this.db.exec('ALTER TABLE usage_daily ADD COLUMN estimated_tokens INTEGER NOT NULL DEFAULT 0');
     const jobCols = new Set(this.db.prepare('PRAGMA table_info(generation_jobs)').all().map((c) => c.name));
@@ -246,7 +247,8 @@ export class Store {
         total_tokens INTEGER,
         cached_tokens INTEGER,
         reasoning_tokens INTEGER,
-        usage_json TEXT
+        usage_json TEXT,
+        images_json TEXT NOT NULL DEFAULT '[]'
       );
       CREATE INDEX IF NOT EXISTS idx_conversations_account ON conversations(account_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_conversations_device ON conversations(device_id, updated_at DESC);
@@ -255,6 +257,9 @@ export class Store {
       CREATE INDEX IF NOT EXISTS idx_devices_account ON devices(account_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_invitations_created ON invitations(created_at DESC);
     `);
+    const messageCols = new Set(this.db.prepare('PRAGMA table_info(messages)').all().map((c) => c.name));
+    if (!messageCols.has('images_json')) this.db.exec("ALTER TABLE messages ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'");
+    this.db.exec(`CREATE TABLE IF NOT EXISTS image_tasks (id TEXT PRIMARY KEY, job_id TEXT, conversation_id TEXT NOT NULL, account_id TEXT NOT NULL, status TEXT NOT NULL, prompt TEXT NOT NULL DEFAULT '', negative_prompt TEXT NOT NULL DEFAULT '', aspect TEXT, seed INTEGER, width INTEGER, height INTEGER, comfy_prompt_id TEXT, file TEXT, mime TEXT, sha256 TEXT, bytes INTEGER, error_code TEXT, error_message TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, completed_at INTEGER); CREATE INDEX IF NOT EXISTS idx_image_tasks_job ON image_tasks(job_id, created_at);`);
   }
 
   #createConversationsTable(name) {
@@ -753,15 +758,15 @@ export class Store {
   }
 
   // ---------- messages ----------
-  addMessage({ conversationId, role, content = '', reasoning = '', modelId = null, now, elapsedMs = null, ttftMs = null, finishReason = null, aborted = false, errorCode = null, errorMessage = null, usage = null }) {
+  addMessage({ conversationId, role, content = '', reasoning = '', modelId = null, now, elapsedMs = null, ttftMs = null, finishReason = null, aborted = false, errorCode = null, errorMessage = null, usage = null, images = [] }) {
     const result = this.db.prepare(`
       INSERT INTO messages (conversation_id, role, content, reasoning, model_id, created_at, elapsed_ms, ttft_ms, finish_reason, aborted, error_code, error_message,
-        prompt_tokens, completion_tokens, total_tokens, cached_tokens, reasoning_tokens, usage_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        prompt_tokens, completion_tokens, total_tokens, cached_tokens, reasoning_tokens, usage_json, images_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       conversationId, role, content, reasoning, modelId, now, elapsedMs, ttftMs, finishReason, aborted ? 1 : 0, errorCode, errorMessage,
       usage?.promptTokens ?? null, usage?.completionTokens ?? null, usage?.totalTokens ?? null, usage?.cachedTokens ?? null, usage?.reasoningTokens ?? null,
-      usage ? JSON.stringify(usage) : null
+      usage ? JSON.stringify(usage) : null, JSON.stringify(images || [])
     );
     return Number(result.lastInsertRowid);
   }
@@ -854,7 +859,8 @@ export function publicMessage(row) {
     aborted: !!row.aborted,
     errorCode: row.error_code || null,
     errorMessage: row.error_message || null,
-    usage: parseJson(row.usage_json)
+    usage: parseJson(row.usage_json),
+    images: parseJson(row.images_json) || []
   };
 }
 
