@@ -8,8 +8,10 @@
 const { app, BrowserWindow, Tray, Menu, dialog, shell, nativeImage, powerSaveBlocker } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
+const updateLib = require('./update-lib.cjs');
 
 const PRODUCT = '芙芙启动器';
 const APP_UID = 'FufuLauncher';
@@ -32,6 +34,8 @@ let isQuitting = false;
 let sleepBlockerId = null;
 let lastError = '';
 let modelSupervisor = null;
+let updatePromptShowing = false;
+let updateInstalling = false;
 let modelSplash = null;
 let modelState = { phase: 'idle', summary: '本地模型：尚未检查', results: [] };
 let quitCleanupInProgress = false;
@@ -373,6 +377,7 @@ function buildTrayMenu() {
     { label: '开机自动启动', type: 'checkbox', checked: autoLaunchEnabled(), click: (item) => { setAutoLaunch(item.checked); refreshTray(); } },
     { label: '阻止系统睡眠', type: 'checkbox', checked: sleepBlocking(), click: (item) => { setSleepBlocking(item.checked); refreshTray(); } },
     { type: 'separator' },
+    { label: '检查桌面软件更新', click: () => checkForDesktopUpdate({ interactive: true }) },
     { label: '重启本地网关', click: async () => { const st = await stopGatewayFromApp(); if (!st.stopped) { dialog.showMessageBox({ type: 'info', title: PRODUCT, message: '当前网关不是由桌面启动器启动的（可能是脚本实例）。请先在原启动窗口按 Ctrl+C 或结束该实例后再重启。' }); return; } try { await ensureGateway(); await openConsole(); } catch (err) { dialog.showErrorBox(PRODUCT, String(err?.message || err)); } refreshTray(); } },
     { label: '退出芙芙启动器', click: () => quitApp() },
   );
@@ -396,6 +401,67 @@ async function quitApp() {
   app.quit();
 }
 
+async function showUpdateResultIfAny() {
+  try {
+    const file = path.join(DATA_DIR, 'update-result.json');
+    if (!fs.existsSync(file)) return;
+    const result = JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.rmSync(file, { force: true });
+    if (result.status === 'success') await dialog.showMessageBox({ type: 'info', title: PRODUCT, message: `已成功更新到 v${result.version}`, detail: '聊天记录、模型配置和个人数据已保留。', buttons: ['好的'] });
+    else await dialog.showMessageBox({ type: 'error', title: PRODUCT, message: '桌面更新未完成', detail: result.message || '请查看更新日志或重新安装。', buttons: ['知道了'] });
+  } catch { /* 结果提示失败不影响主程序 */ }
+}
+
+async function installVerifiedUpdate(manifest) {
+  if (updateInstalling) return;
+  updateInstalling = true;
+  try {
+    const current = await pingGateway(1200);
+    if (current && current.busy) {
+      await dialog.showMessageBox({ type: 'info', title: PRODUCT, message: '当前有任务正在进行，暂时不能更新', detail: '请等待回答／后台整理完成，或先到手机或控制台停止任务，然后从托盘再次检查更新。更新不会强行中断正在生成的内容。', buttons: ['知道了'] });
+      return;
+    }
+    if (tray) tray.setToolTip(`${PRODUCT} · 正在下载更新 v${manifest.version}`);
+    const downloaded = await updateLib.downloadVerifiedInstaller(manifest, { dir: path.join(os.tmpdir(), 'fufu-updater-download') });
+    const work = path.join(os.tmpdir(), 'fufu-updater-run', Date.now().toString(36));
+    fs.mkdirSync(work, { recursive: true });
+    const runner = path.join(work, 'update-runner.cjs');
+    const configPath = path.join(work, 'config.json');
+    fs.copyFileSync(path.join(APP_ROOT, 'update-runner.cjs'), runner);
+    const stamp = Date.now();
+    const config = { parentPid: process.pid, installDir: path.dirname(process.execPath), dataDir: DATA_DIR, exePath: process.execPath, installerFile: downloaded.file, version: manifest.version, oldVersion: app.getVersion(), pingUrl: `http://${HOST}:${PORT}/api/ping`, backupRoot: path.join(process.env.LOCALAPPDATA || os.homedir(), 'FufuUpdater', `backup-${stamp}`), backupProgram: path.join(process.env.LOCALAPPDATA || os.homedir(), 'FufuUpdater', `backup-${stamp}`, 'program'), backupData: path.join(process.env.LOCALAPPDATA || os.homedir(), 'FufuUpdater', `backup-${stamp}`, 'data'), logFile: path.join(DATA_DIR, 'logs', 'updater.log') };
+    fs.mkdirSync(path.dirname(config.logFile), { recursive: true });
+    fs.writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
+    const resDir = process.resourcesPath || path.join(path.dirname(process.execPath), 'resources');
+    const nodeExe = [process.env.FUFU_NODE_EXE, path.join(resDir, 'node', 'node.exe'), 'C:\\Program Files\\nodejs\\node.exe', 'node'].filter(Boolean).find((p) => p === 'node' || fs.existsSync(p));
+    if (!nodeExe) throw new Error('找不到运行更新器所需的 Node.js');
+    const updater = spawn(nodeExe, [runner, configPath], { cwd: work, detached: true, stdio: 'ignore', windowsHide: true });
+    updater.unref();
+    fs.appendFileSync(config.logFile, `${new Date().toISOString()} prepared verified ${manifest.version} sha256=${downloaded.sha256}; handing off to updater pid=${updater.pid}\n`);
+    if (tray) tray.setToolTip(`${PRODUCT} · 正在安装更新并重启`);
+    await quitApp();
+  } catch (err) {
+    try { fs.appendFileSync(path.join(DATA_DIR, 'logs', 'updater.log'), `${new Date().toISOString()} update preparation failed: ${String(err?.message || err)}\n`); } catch { /* ignore */ }
+    if (tray) tray.setToolTip(`${PRODUCT} · 芙芙住在你的电脑里`);
+    await dialog.showMessageBox({ type: 'error', title: PRODUCT, message: '无法安装本次更新', detail: String(err?.message || err), buttons: ['知道了'] });
+  } finally { updateInstalling = false; }
+}
+
+async function checkForDesktopUpdate({ interactive = false } = {}) {
+  if (SMOKE || process.env.FUFU_DISABLE_DESKTOP_AUTO_UPDATE === '1' || updatePromptShowing || updateInstalling) return;
+  updatePromptShowing = true;
+  try {
+    const manifest = await updateLib.checkForUpdate(app.getVersion());
+    if (!manifest) { if (interactive) await dialog.showMessageBox({ type: 'info', title: PRODUCT, message: `当前已是最新正式版 v${app.getVersion()}`, buttons: ['好的'] }); return; }
+    const notes = String(manifest.notes || '').trim().slice(0, 1200);
+    const choice = await dialog.showMessageBox({ type: 'info', title: PRODUCT, message: `发现新版本 v${manifest.version}`, detail: `当前版本 v${app.getVersion()}\n\n${notes}\n\n点击“立即更新”后会自动下载、校验签名、安全重启并安装，不需要手动寻找安装包。更新期间手机会短暂断开；账户、聊天、模型配置会保留。`, buttons: ['稍后提醒', '立即更新'], defaultId: 0, cancelId: 0, noLink: true });
+    if (choice.response === 1) await installVerifiedUpdate(manifest);
+  } catch (err) {
+    try { fs.mkdirSync(path.join(DATA_DIR, 'logs'), { recursive: true }); fs.appendFileSync(path.join(DATA_DIR, 'logs', 'updater.log'), `${new Date().toISOString()} update check failed: ${String(err?.message || err)}\n`); } catch { /* ignore */ }
+    if (interactive) await dialog.showMessageBox({ type: 'warning', title: PRODUCT, message: '暂时无法检查更新', detail: '请检查网络连接后重试；这不影响聊天和本地模型使用。', buttons: ['知道了'] });
+  } finally { updatePromptShowing = false; }
+}
+
 const gotLock = SMOKE ? true : app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -417,6 +483,8 @@ if (!gotLock) {
     await startModelServices();
     await openConsole();
     refreshTray();
+    await showUpdateResultIfAny();
+    if (!SMOKE && process.env.FUFU_DISABLE_DESKTOP_AUTO_UPDATE !== '1') setTimeout(() => { checkForDesktopUpdate(); }, Math.max(1000, Number(process.env.FUFU_UPDATE_CHECK_DELAY_MS) || 7000));
   }).catch((err) => {
     lastError = err?.message || String(err);
     dbg('ready catch '+String(err?.stack || err));

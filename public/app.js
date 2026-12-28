@@ -11,7 +11,7 @@ const LS = {
   hidden: 'jinshan.hidden.v1',
   settings: 'jinshan.settings.v1'
 };
-const VERSION = '0.12.9';
+const VERSION = '0.12.10';
 
 const state = {
   thinkingDeep: false,
@@ -1303,7 +1303,7 @@ async function stopGeneration() {
   }
   try { state.abortCtrl.abort(); } catch { /* ignore */ }
 }
-/** v0.12.9：启动、回前台、online、pageshow 或断线后，从服务端持久快照恢复部分回答；隐藏时停止轮询。 */
+/** v0.12.10：启动、回前台、online、pageshow 或断线后，从服务端持久快照恢复部分回答；隐藏时停止轮询。 */
 let generationSnapshotTimer = null;
 async function reconcileGenerationSnapshot() {
   if (generationSnapshotTimer) { clearTimeout(generationSnapshotTimer); generationSnapshotTimer = null; }

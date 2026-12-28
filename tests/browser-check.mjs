@@ -356,8 +356,8 @@ async function run() {
   await evaluate(`document.getElementById('aboutBtn').click()`);
   await ph.waitFor(`!document.getElementById('aboutSheet').hidden`, { label: 'phone about sheet opens from settings' });
   const aboutPhone = await evaluate(`({ text: document.getElementById('aboutSheet').textContent, ver: document.getElementById('aboutVersion').textContent, detail: document.getElementById('aboutVersionDetail').textContent })`);
-  assert.equal(aboutPhone.ver, 'v0.12.9');
-  assert.equal(aboutPhone.detail, '0.12.9');
+  assert.equal(aboutPhone.ver, 'v0.12.10');
+  assert.equal(aboutPhone.detail, '0.12.10');
   for (const kw of ['上下文自动压缩', '你的对话在哪里', 'qrcode-generator', '你的问题，由你自己的电脑回答']) assert.ok(aboutPhone.text.includes(kw), `手机关于页缺少：${kw}`);
   await sleep(350);
   await ph.screenshot(path.join(SHOTS, '19-phone-about.png'));
@@ -487,21 +487,23 @@ async function run() {
   await ae(`document.querySelector('.nav-item[data-view="devices"]').click()`);
   await ad.waitFor(`[...document.querySelectorAll('.account-row')].some(r => r.textContent.includes('桌面待删管理员') && r.textContent.includes('管理员'))`, { timeout: 8000, label: 'second admin appears in refreshed desktop accounts' });
   await ae(`document.querySelector('.account-row [data-action="delete-account"][data-id="${tempAdminId}"]').click()`);
-  await ad.waitFor(`!!document.getElementById('deleteAccountConfirmForm')`, { label: 'desktop delete-account confirmation modal opens' });
-  const deleteDialog = await ae(`document.getElementById('deleteAccountConfirmForm').textContent`);
-  for (const kw of ['不可撤销', '桌面待删管理员', '管理员账户只能由电脑端执行删除', '设备会话记录', '全部原始消息', '邀请码']) assert.ok(deleteDialog.includes(kw), `删除账户确认弹窗缺少：${kw}`);
-  await sleep(350);
+  await ad.waitFor(`!!document.querySelector('.confirm-modal')`, { label: 'desktop delete-account confirmation modal opens' });
+  const deleteDialog = await ae(`document.querySelector('.confirm-modal').textContent`);
+  for (const kw of ['确认永久删除账户', '桌面待删管理员', '不可恢复', '设备记录', '段对话', '取消', '确认删除']) assert.ok(deleteDialog.includes(kw), `确认弹窗缺少：${kw}`);
+  assert.equal(await ae(`document.activeElement?.dataset?.action`), 'confirm-cancel', '取消按钮默认获得焦点，回车不会误删');
+  assert.ok(gw.store.getAccount(tempAdminId), '仅点击删除时账户不得被删除');
   await ad.screenshot(path.join(SHOTS, '25-admin-delete-account.png'));
-  // 必须完整输入目标用户名；错误输入不得发送删除请求。
-  await ae(`(() => { const el = document.getElementById('deleteAccountConfirmInput'); el.value = '错误用户名'; document.getElementById('deleteAccountConfirmForm').requestSubmit(); })()`);
-  await ad.waitFor(`!document.querySelector('#deleteAccountConfirmForm [data-modal-error]').hidden && document.querySelector('#deleteAccountConfirmForm [data-modal-error]').textContent.includes('用户名不匹配')`, { label: 'wrong account confirmation is rejected' });
-  assert.ok(gw.store.getAccount(tempAdminId), '确认文字不匹配时账户不得被删除');
-  await ae(`(() => { const el = document.getElementById('deleteAccountConfirmInput'); el.value = '桌面待删管理员'; document.getElementById('deleteAccountConfirmForm').requestSubmit(); })()`);
+  await ae(`document.querySelector('[data-action="confirm-cancel"]').click()`);
+  await ad.waitFor(`document.getElementById('modalRoot').innerHTML === ''`, { label: 'cancel closes confirmation' });
+  assert.ok(gw.store.getAccount(tempAdminId), '取消确认后账户完整保留');
+  await ae(`document.querySelector('.account-row [data-action="delete-account"][data-id="${tempAdminId}"]').click()`);
+  await ad.waitFor(`!!document.querySelector('[data-action="confirm-accept"]')`, { label: 'confirm dialog reopens' });
+  await ae(`document.querySelector('[data-action="confirm-accept"]').click()`);
   await ad.waitFor(`document.getElementById('modalRoot').innerHTML === '' && ![...document.querySelectorAll('.account-row')].some(r => r.textContent.includes('桌面待删管理员'))`, { timeout: 10000, label: 'desktop deletes second admin permanently' });
-  assert.equal(gw.store.getAccount(tempAdminId), null, '电脑端删除后管理员账户必须消失');
+  assert.equal(gw.store.getAccount(tempAdminId), null, '点击确认后管理员账户必须消失');
   assert.equal((await fetch(base + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: '桌面待删管理员', password: 'delete-admin-temp-123' }) })).status, 401);
   assert.equal(await ae(`(() => { const row = [...document.querySelectorAll('.account-row')].find(r => r.textContent.includes('admin-new')); return row && row.querySelector('[data-action="delete-account"]').disabled; })()`), true, '删掉第二管理员后，最后管理员删除按钮重新禁用');
-  step('电脑端可永久删除管理员账户：二次确认、校验输入用户名、设备/对话/消息级联清理，最后管理员始终不可删');
+  step('电脑端永久删除管理员：点击只弹确认，取消数据保留，确认后设备/对话/消息级联清理，最后管理员不可删');
 
   // 模型页 + 测试连接
   await ae(`document.querySelector('.nav-item[data-view="models"]').click()`);
@@ -599,7 +601,7 @@ async function run() {
   assert.equal(await ae(`!!document.querySelector('.side-nav .nav-item[data-view="about"]')`), true);
   await ae(`document.querySelector('.nav-item[data-view="about"]').click()`);
   await ad.waitFor(`!!document.querySelector('.about-page') && document.getElementById('sectionTitle').textContent === '关于芙芙'`, { label: 'admin about page' });
-  assert.equal(await ae(`document.querySelector('.about-hero-main h2').textContent.replace(/\\s+/g, ' ').trim()`), '芙芙 v0.12.9');
+  assert.equal(await ae(`document.querySelector('.about-hero-main h2').textContent.replace(/\\s+/g, ' ').trim()`), '芙芙 v0.12.10');
   const aboutAdmin = await ae(`document.querySelector('.about-page').textContent`);
   for (const kw of ['隐私与信任边界', '上下文自动压缩', 'qrcode-generator', '自动回退为只保留最近原文', '它是什么']) assert.ok(aboutAdmin.includes(kw), `电脑关于页缺少：${kw}`);
   await sleep(350);
@@ -698,8 +700,11 @@ async function run() {
   await ad.waitFor(`document.querySelectorAll('.logs-table tbody tr').length === ${logRowsBefore - 1}`, { timeout: 6000, label: 'single log deleted' });
   assert.ok(await ae(`document.getElementById('toastText').textContent.includes('已删除 1 条日志')`));
   await ae(`document.querySelector('[data-action="clear-logs"]').click()`);
-  await ad.waitFor(`document.querySelector('[data-action="clear-logs"]').classList.contains('armed') && document.querySelector('[data-action="clear-logs"]').textContent.includes('再点一次清空全部日志')`, { label: 'clear logs armed' });
-  await ae(`document.querySelector('[data-action="clear-logs"]').click()`);
+  await ad.waitFor(`!!document.querySelector('.confirm-modal') && document.getElementById('confirmDialogTitle').textContent.includes('清空全部使用日志')`, { label: 'clear logs confirmation modal' });
+  assert.ok((await ae(`document.querySelector('.confirm-modal').textContent`)).includes('确认清空'));
+  await ae(`document.querySelector('[data-action="confirm-cancel"]').click()`);
+  assert.ok((await fetch(base + '/api/admin/events?limit=50', { headers: { 'X-Admin-Token': gw.adminToken } }).then((r) => r.json())).events.length > 0, '取消清空日志不改数据');
+  await ae(`document.querySelector('[data-action="clear-logs"]').click()`); await ad.waitFor(`!!document.querySelector('.confirm-modal')`, { label: 'clear logs modal reopens' }); await ae(`document.querySelector('[data-action="confirm-accept"]').click()`);
   await ad.waitFor(`document.querySelectorAll('.logs-table tbody tr').length === 1 && document.querySelector('.logs-table tbody').textContent.includes('日志已清空')`, { timeout: 6000, label: 'all logs cleared' });
   assert.equal(await ae(`document.querySelector('[data-action="clear-logs"]').disabled`), true);
   const evAfterUiClear = await fetch(base + '/api/admin/events?limit=50', { headers: { 'X-Admin-Token': gw.adminToken } }).then((r) => r.json());
@@ -710,8 +715,11 @@ async function run() {
   await ad.waitFor(`!!document.querySelector('[data-action="purge-device"][data-id="${seeded.deviceB}"]')`, { label: 'devices view with purge buttons' });
   const deviceRowsBefore = await ae(`document.querySelectorAll('.device-row').length`);
   await ae(`document.querySelector('[data-action="purge-device"][data-id="${seeded.deviceB}"]').click()`);
-  await ad.waitFor(`document.querySelector('[data-action="purge-device"][data-id="${seeded.deviceB}"]').classList.contains('armed') && document.querySelector('[data-action="purge-device"][data-id="${seeded.deviceB}"]').textContent.includes('确认删除设备')`, { label: 'purge device armed' });
-  await ae(`document.querySelector('[data-action="purge-device"][data-id="${seeded.deviceB}"]').click()`);
+  await ad.waitFor(`!!document.querySelector('.confirm-modal') && document.getElementById('confirmDialogTitle').textContent.includes('确认删除设备')`, { label: 'purge device confirmation modal' });
+  assert.ok(gw.store.getDevice(seeded.deviceB), '首次点击删除只弹窗，旧令牌仍然有效');
+  await ae(`document.querySelector('[data-action="confirm-cancel"]').click()`);
+  assert.ok(gw.store.getDevice(seeded.deviceB), '取消确认不删除设备');
+  await ae(`document.querySelector('[data-action="purge-device"][data-id="${seeded.deviceB}"]').click()`); await ad.waitFor(`!!document.querySelector('.confirm-modal')`, { label: 'device modal reopens' }); await ae(`document.querySelector('[data-action="confirm-accept"]').click()`);
   await ad.waitFor(`!document.querySelector('[data-action="purge-device"][data-id="${seeded.deviceB}"]') && document.querySelectorAll('.device-row').length === ${deviceRowsBefore - 1}`, { timeout: 8000, label: 'device purged from UI' });
   const revokedTokenCheck = await fetch(base + '/api/me', { headers: { Authorization: 'Bearer ' + seeded.tokenB } });
   assert.equal(revokedTokenCheck.status, 401, '删除设备后旧令牌应立即失效');
@@ -727,14 +735,16 @@ async function run() {
   await ae(`document.querySelector('.nav-item[data-view="conversations"]').click()`);
   await ad.waitFor(`!!document.querySelector('[data-action="clear-conversations"]') && !document.querySelector('[data-action="clear-conversations"]').disabled`, { label: 'conversations view with clear button' });
   await ae(`document.querySelector('[data-action="clear-conversations"]').click()`);
-  await ad.waitFor(`document.querySelector('[data-action="clear-conversations"]').classList.contains('armed') && document.querySelector('[data-action="clear-conversations"]').textContent.includes('再点一次清空全部对话')`, { label: 'clear conversations armed' });
-  await ae(`document.querySelector('[data-action="clear-conversations"]').click()`);
+  await ad.waitFor(`!!document.querySelector('.confirm-modal') && document.getElementById('confirmDialogTitle').textContent.includes('清空全部对话')`, { label: 'clear conversations confirmation modal' });
+  assert.ok((await fetch(base + '/api/admin/conversations', { headers: { 'X-Admin-Token': gw.adminToken } }).then((r) => r.json())).conversations.length > 0, '取消前对话仍存在');
+  await ae(`document.querySelector('[data-action="confirm-cancel"]').click()`);
+  await ae(`document.querySelector('[data-action="clear-conversations"]').click()`); await ad.waitFor(`!!document.querySelector('.confirm-modal')`, { label: 'clear conversations modal reopens' }); await ae(`document.querySelector('[data-action="confirm-accept"]').click()`);
   await ad.waitFor(`document.getElementById('convList').textContent.includes('还没有对话记录') && document.querySelector('[data-action="clear-conversations"]').disabled`, { timeout: 8000, label: 'all conversations cleared from UI' });
   const convsAfterUiClear = await fetch(base + '/api/admin/conversations', { headers: { 'X-Admin-Token': gw.adminToken } }).then((r) => r.json());
   assert.equal(convsAfterUiClear.conversations.length, 0, '清空后电脑端不应再有对话');
   const expAfterClear = await fetch(base + '/api/admin/export', { headers: { 'X-Admin-Token': gw.adminToken } }).then((r) => r.json());
   assert.equal(expAfterClear.messages.length, 0);
-  step('电脑端可直接删除单条日志、清空全部日志与全部对话，并可二次确认删除设备（令牌即时失效、账户历史保留）');
+  step('电脑端可直接删除单条日志、清空全部日志与全部对话，并通过统一确认弹窗删除设备、清空日志与对话（取消不改数据，确认后令牌即时失效、账户历史保留）');
 
   // 管理员页面无脚本错误 / CSP 拒绝
   await sleep(300);

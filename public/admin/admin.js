@@ -227,6 +227,18 @@ function armButton(btn, armedLabel, action) {
     if (btn.isConnected) { btn.classList.remove('armed'); btn.innerHTML = btn._origHtml || ''; }
   }, 3300);
 }
+function showConfirm({ title, detail, confirmLabel = '确认删除', onConfirm }) {
+  state.modal = { type: 'confirm', title, detail, confirmLabel, onConfirm, busy: false };
+  els.modalRoot.innerHTML = `<div class="modal-backdrop" data-modal-backdrop><div class="modal confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="confirmDialogTitle" aria-describedby="confirmDialogDetail"><div class="modal-head"><div><p class="modal-kicker danger-kicker">CONFIRM ACTION</p><h2 id="confirmDialogTitle">${esc(title)}</h2></div><button class="icon-btn modal-close" type="button" data-action="close-modal" aria-label="取消并关闭">${ICON.x}</button></div><div class="modal-body"><p id="confirmDialogDetail" class="confirm-detail">${esc(detail)}</p><p class="confirm-error" role="alert" data-confirm-error hidden></p></div><div class="confirm-actions"><button class="btn ghost" type="button" data-action="confirm-cancel">取消</button><button class="btn danger" type="button" data-action="confirm-accept">${esc(confirmLabel)}</button></div></div></div>`;
+  els.modalRoot.querySelector('[data-action="confirm-cancel"]')?.focus();
+}
+async function acceptConfirm(btn) {
+  const m = state.modal; if (!m || m.type !== 'confirm' || m.busy || typeof m.onConfirm !== 'function') return;
+  m.busy = true; const cancel = els.modalRoot.querySelector('[data-action="confirm-cancel"]'); const errEl = els.modalRoot.querySelector('[data-confirm-error]');
+  if (cancel) cancel.disabled = true; if (btn) { btn.disabled = true; btn.textContent = '正在处理…'; } if (errEl) errEl.hidden = true;
+  try { await m.onConfirm(); if (state.modal === m) closeModal(); }
+  catch (err) { m.busy = false; if (state.modal !== m) return; if (btn) { btn.disabled = false; btn.textContent = m.confirmLabel; } if (cancel) cancel.disabled = false; if (errEl) { errEl.hidden = false; errEl.textContent = err?.message || '操作失败，请稍后重试。'; } }
+}
 
 // ============================ 数据加载 ============================
 function renderAdminLock(message = '') {
@@ -1309,6 +1321,10 @@ async function generateAdminPairing(btn) {
 
 async function revokeAdminDevice(id, name, btn) {
   if (!id) return;
+  return showConfirm({ title: `确认撤销管理员可信手机「${name}」？`, detail: '该手机的所有管理员登录会话会立即失效，之后必须在本机重新配对；其他普通账户与本机控制台不受影响。', confirmLabel: '确认撤销', onConfirm: async () => { const res = await api(`/api/admin/admin-devices/${encodeURIComponent(id)}`, { method: 'DELETE' }); await refreshData(); toast(`已撤销管理员可信设备及 ${res.revokedSessions || 0} 个登录会话`); } });
+}
+async function revokeAdminDeviceLegacy(id, name, btn) {
+  if (!id) return;
   if (!window.confirm(`确定撤销管理员可信设备「${name}」吗？\n\n该手机的所有管理员登录会话会立即失效，之后必须在本机重新配对。其他普通账户不受影响，本机管理控制台仍可使用。`)) return;
   if (btn) btn.disabled = true;
   try { const res = await api(`/api/admin/admin-devices/${encodeURIComponent(id)}`, { method: 'DELETE' }); await refreshData(); toast(`已撤销管理员可信设备及 ${res.revokedSessions || 0} 个登录会话`); }
@@ -1322,15 +1338,15 @@ async function handleViewClick(e) {
     const id = actionEl.dataset.id;
     if (action === 'new-invite') return createAdminInvitation();
     if (action === 'copy-invite') { toast(await copyText(actionEl.dataset.code || '') ? '邀请码已复制，发给对方即可注册' : '复制失败'); return; }
-    if (action === 'revoke-invite') return armButton(actionEl, '再点一次撤销', () => revokeAdminInvitation(actionEl.dataset.code));
+    if (action === 'revoke-invite') { const code = actionEl.dataset.code; const inv = state.invitations.find((x) => x.code === code); return showConfirm({ title: `确认撤销邀请码「${inv?.displayCode || code}」？`, detail: '撤销后，该一次性邀请码不能再用于注册新成员；已经注册的账户不受影响。', confirmLabel: '确认撤销', onConfirm: () => revokeAdminInvitation(code) }); }
     if (action === 'edit-account') return openAccountModal(id);
-    if (action === 'delete-account') return openDeleteAccountModal(id);
+    if (action === 'delete-account') { const a = state.accounts.find((x) => x.id === id); if (!a) return; const activeAdmins = state.accounts.filter((x) => x.role === 'admin' && !x.disabledAt).length; if (a.role === 'admin' && !a.disabledAt && activeAdmins <= 1) { toast('不能删除最后一个可用的管理员账户'); return; } return showConfirm({ title: `确认永久删除账户「${a.username}」？`, detail: `此操作不可恢复：将删除 ${fmtNum(a.deviceCount)} 条设备记录、${fmtNum(a.conversationCount)} 段对话及其消息，并立即撤销该账户的登录。`, onConfirm: async () => { const res = await api('/api/admin/accounts/' + encodeURIComponent(a.id), { method: 'DELETE' }); const c = res.counts || {}; toast('已永久删除账户「' + a.username + '」及其 ' + fmtNum(c.devices ?? a.deviceCount) + ' 条设备记录、' + fmtNum(c.conversations ?? a.conversationCount) + ' 段对话、' + fmtNum(c.messages || 0) + ' 条消息'); await refreshData(); } }); }
     if (action === 'copy-text') {
       toast(await copyText(actionEl.dataset.text || '') ? '已复制到剪贴板' : '复制失败');
       return;
     }
-    if (action === 'revoke-device') return armButton(actionEl, '再点一次撤销', () => revokeDevice(id, actionEl));
-    if (action === 'purge-device') return armButton(actionEl, '确认删除设备', () => purgeDevice(id));
+    if (action === 'revoke-device') { const d = state.devices.find((x) => x.id === id); return showConfirm({ title: `确认撤销设备「${d?.name || '此设备'}」？`, detail: '撤销后该设备需要重新登录；账户和聊天记录不会因此删除。', confirmLabel: '确认撤销', onConfirm: () => revokeDevice(id, actionEl) }); }
+    if (action === 'purge-device') { const d = state.devices.find((x) => x.id === id); return showConfirm({ title: `确认删除设备「${d?.name || '此设备'}」？`, detail: '将删除这条设备登录记录并使其访问失效；账户的聊天历史会保留。', onConfirm: () => purgeDevice(id) }); }
     if (action === 'toggle-model') return toggleModel(id, actionEl);
     if (action === 'test-model') return testModel(id);
     if (action === 'scan-local-models') return scanLocalModels();
@@ -1343,14 +1359,14 @@ async function handleViewClick(e) {
     }
     if (action === 'edit-model') return openModelModal(id);
     if (action === 'add-model') return openModelModal(null);
-    if (action === 'delete-model') return armButton(actionEl, '再点一次移除', () => deleteModel(id));
+    if (action === 'delete-model') { const m = state.models.find((x) => x.id === id); return showConfirm({ title: `确认删除模型「${m?.name || '此模型'}」？`, detail: '删除后手机将不能再调用此模型，模型配置与保存的 API Key 会移除；历史聊天不会被删除。', onConfirm: () => deleteModel(id) }); }
     if (action === 'default-model') return defaultModel(id);
     if (action === 'open-conv') return openConversation(id);
-    if (action === 'delete-conv') return armButton(actionEl, '再点一次清理', () => deleteConversation(id));
+    if (action === 'delete-conv') { const cv = state.conversations.find((x) => x.id === id); return showConfirm({ title: `确认删除对话「${cv?.title || '未命名对话'}」？`, detail: '将永久删除这段对话及其中的消息与图片记录，不能从电脑端恢复；请确认已不再需要。', onConfirm: () => deleteConversation(id) }); }
     if (action === 'filter-logs') { state.logFilter = actionEl.dataset.filter; renderView(); return; }
     if (action === 'delete-event') return deleteSingleEvent(id);
-    if (action === 'clear-logs') return armButton(actionEl, '再点一次清空全部日志', () => clearAllLogs());
-    if (action === 'clear-conversations') return armButton(actionEl, '再点一次清空全部对话', () => clearAllConversations());
+    if (action === 'clear-logs') return showConfirm({ title: '确认清空全部使用日志？', detail: `将永久删除当前安全保留的 ${state.events.length} 条日志记录，不影响聊天记录与账户。`, confirmLabel: '确认清空', onConfirm: () => clearAllLogs() });
+    if (action === 'clear-conversations') return showConfirm({ title: '确认清空全部对话？', detail: '将永久删除这台主机上所有账户的对话、消息与图片记录。账户、模型和设备记录保留，但聊天内容无法恢复。', confirmLabel: '确认清空', onConfirm: () => clearAllConversations() });
     if (action === 'funnel-toggle') return toggleFunnel(actionEl.dataset.enable === '1');
     if (action === 'export-all') return downloadExport();
     if (action === 'create-backup') return createLocalBackup(actionEl);
@@ -1520,6 +1536,8 @@ function bindEvents() {
   els.modalRoot.addEventListener('click', (e) => {
     if (e.target.matches?.('[data-modal-backdrop]')) { closeModal(); return; }
     if (e.target.closest?.('[data-action="close-modal"]')) closeModal();
+    if (e.target.closest?.('[data-action="confirm-cancel"]')) { closeModal(); return; }
+    const confirmBtn = e.target.closest?.('[data-action="confirm-accept"]'); if (confirmBtn) { acceptConfirm(confirmBtn); return; }
     const copyConnect = e.target.closest?.('[data-copy-connect]');
     if (copyConnect) {
       const value = copyConnect.dataset.copyConnect === 'url' ? ($('phoneConnectUrl')?.textContent || '') : ($('phoneConnectUri')?.textContent || '');

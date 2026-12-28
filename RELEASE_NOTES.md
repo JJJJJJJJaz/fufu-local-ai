@@ -1,29 +1,23 @@
-# 芙芙 Fufu v0.12.9 / Android 0.3.5 · 通用App扫码绑定电脑与Funnel修复
+# 芙芙 Fufu v0.12.10 · 统一危险操作确认弹窗与桌面自更新信任根
 
-Windows／网关／前端 **0.12.9**；Android **0.3.5 / versionCode 9**（同发布签名密钥，可直接覆盖0.3.4）。
+Windows／网关／前端 **0.12.10**；Android 保持 **0.3.5 / code9**（未重打）。
 
-## 方案C：一个通用App，扫码后记住默认电脑
-- 安卓壳服务器配置页新增“扫码绑定电脑”（位于连接按钮下方）。点击后调用系统相机界面拍照，本地用内嵌ZXing core 3.5.3解码，不上传照片、不请求相机权限。
-- 电脑端固定新增“连接手机”入口（所有页面顶栏）。Funnel HTTPS已生效时显示：
-  - 当前电脑 HTTPS 入口与二维码；
-  - 通用 App 一次绑定二维码，内容为 `fufu://connect?server=<这台电脑HTTPS地址>`；
-  - “复制电脑入口”“复制App绑定链接”“下载通用安卓 App”。
-- 二维码/绑定链接只包含主机HTTPS地址，不含账号、密码、邀请码、管理员密钥或登录令牌；仍自行登录或另用一次性邀请码注册。
-- 新增 `fufu://connect` 原生Intent处理（也支持外部相机扫码唤起）：只接受该电脑生成的 HTTPS 地址；校验后保存手机SharedPreferences并直接打开该电脑登录页；以后默认使用。已有保存地址时可主动重新扫码改绑；设置仍可打开原生服务器配置/更换服务器。拒绝http/非HTTPS管理员配对码伪造绑定。
-- “管理员可信手机” `fufu://admin-pair` 保持独立，普通绑定不会调用管理配对、也不会授予管理员身份。
-- 同一applicationId `ai.fufu.mobile`、versionCode 9，用原发布密钥 v2/v3签名；新APK实打并通过apksigner/aapt2，包内确有 `fufu://connect`及 `fufu://admin-pair`，dex包含内嵌解码库。未声称真机点击测试：本机无真机自动化，拍照缩略图在极低分辨率/反光下可能需重试，可手动填地址。
-- 第三方库：`android/vendor/zxing-core-3.5.3.jar`（Apache-2.0，许可证随存 `ZXING-APACHE-2.0.txt`）；仅本地图片解码，无联网。
+## 统一危险操作确认弹窗
+- 替换管理端“再点一次删除/清空/撤销”的按钮变字交互；点击后弹出明确 alertdialog，标题包含目标名称、正文列出后果，只有红色确认按钮与普通取消按钮。
+- 默认焦点在取消，Enter 不会默认执行删除，Escape／关闭／遮罩等同取消；提交中禁用防双击；后端报错保留弹窗并显示。
+- 覆盖模型、普通/管理员账户、邀请码、设备销毁、可信管理员手机、单条对话、全部对话、全部日志等。删除管理员账户从“输入用户名”简化成统一确认但保留最后管理员不可删的原业务保护。
+- 真实Chrome回归更新：首次点击不删、取消保留、确认才删；主套件44项通过。
 
-## Funnel首次向导修复
-- 根因：首次向导 `enableFunnel()` 仅发送action=enable，后端要求 `acknowledgePublicRisk=true`，因此必然400。
-- 修复：显式高风险确认对话框后发送 `acknowledgePublicRisk: true`，与设置页语义一致。仍不能绕过Tailscale tailnet/管理后台授权；未获授权/离线时显示真实错误，不会假成功。
-- 专用真实Chrome测试 `phone-connect-browser.mjs` 验证连接手机面板、HTTPS入口、绑定URI、二维码data、复制/下载按钮、无管理员配对字串；并静态锁定首次向导确认参数与调用。旧向导4项与新零账户向导继续通过。
-
-## 使用
-1. 更新Windows/主机到0.12.9（或Docker源码rebuild）；手机安装 `Fufu-Mobile-0.3.5.apk`（无需卸载旧版，同签名）。
-2. 电脑先配置Tailscale并按向导确认开启Funnel；点顶栏“连接手机”。
-3. 新手机装App→打开→点“扫码绑定电脑”→拍电脑面板二维码；App记住这台电脑并打开其登录页。之后可直接从主屏幕默认进入。浏览器用户可复制HTTPS入口/扫入口二维码。
-4. 未启用Funnel时“连接手机”只说明尚未就绪，不生成失效的HTTP默认绑定。
+## Windows 桌面启动检查与一键更新基础
+- 桌面主进程延迟后台检查正式 stable 更新，不阻塞启动；发现后弹窗展示当前/新版本、说明、[稍后提醒][立即更新]；托盘也提供“检查桌面软件更新”。
+- 新增强制 Ed25519 签名更新清单验证：内嵌 SPKI 公钥，必须验证 `latest-win.json` 与 detached `.sig` 原始字节；只接受 schema1、stable、语义版本、HTTPS 安装包 URL、合法大小与 SHA-256；拒绝降级、低于 minimumVersion 的中间版本、beta/custom。
+- `scripts/sign-update-manifest.mjs` 使用 FUFU_UPDATE_PRIVATE_KEY 指向的仓库外私钥签名；本次生成的私钥仅保存在 `D:\工作区\app\release-signing`（仓库外、限制ACL），不得提交/打包。
+- `desktop/update-lib.cjs` 下载使用流式 Transform 精确限制字节、SHA-256实时累计、进度回调；失败删除 `.part`。单测覆盖有效签名、篡改正文/换密钥/长度错拒绝，HTTP测试哈希错、截断、超长、404清理。
+- 点击更新先查 `/api/ping.busy`，有聊天或后台整理任务不中断；随后下载验签，复制独立更新器到系统临时目录。主程序正常停止托管网关/自启模型并退出。
+- `desktop/update-runner.cjs` 在安装目录之外等待主进程退出，备份旧程序与升级前数据（排除可再生日志/手机更新包/备份），静默运行新安装器，启动新版本并轮询 `/api/ping` 确认真实版本；失败终止新进程、恢复旧程序与数据快照并重启旧版，`data/update-result.json` 记录结果，新版本启动后桌面提示成功或失败。
+- 更新器需要同一安装目录、下载验签、旧程序退出、备份成功、安装器退出码0、新版本健康通过；否则不改动或回滚。安装需管理员权限的目录时Windows UAC可能仍需系统确认，不能绕过。
+- 重要：已发布 v0.12.9 及更早版本没有内嵌更新公钥和更新器，无法借此安全自举；需手动安装一次 v0.12.10 作为信任根。以后由 v0.12.10+ 一键交付新签名正式版。
+- 本轮本地验证了真实Chrome确认框、更新库签名/下载测试、最终Windows构建与安装健康；未虚构已完成一次真实0.12.10→0.12.11覆盖升级，该端到端将随下一签名正式版实际验收。
 
 ## 附件
-`Fufu-Setup-0.12.9.exe`（Windows，内置新版Android APK用于更新入口）、`Fufu-Host-0.12.9-source.tar.gz`、`Fufu-Mobile-0.3.5.apk`、`SHA256SUMS.txt`。
+Fufu-Setup-0.12.10.exe、Fufu-Host-0.12.10-source.tar.gz、Fufu-Mobile-0.3.5.apk（沿用）、SHA256SUMS.txt，以及桌面桌面更新源文件 latest-win.json / latest-win.json.sig。

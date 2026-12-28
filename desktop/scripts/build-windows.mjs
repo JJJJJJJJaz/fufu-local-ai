@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP = path.resolve(HERE, '..');
 const REPO = path.resolve(DESKTOP, '..');
-const VERSION = '0.12.9';
+const VERSION = '0.12.10';
 const args = Object.fromEntries(process.argv.slice(2).map((a) => { const i = a.indexOf('='); return i < 0 ? [a.replace(/^--/, ''), '1'] : [a.slice(2, i), a.slice(i + 1)]; }));
 const OUT = path.resolve(args.out || path.join(DESKTOP, 'dist', 'win32-x64'));
 const STAGE = path.join(OUT, `Fufu-${VERSION}-win32-x64`);
@@ -74,6 +74,8 @@ async function main() {
   // 桌面壳
   fs.mkdirSync(appDir, { recursive: true });
   fs.copyFileSync(path.join(DESKTOP, 'main.cjs'), path.join(appDir, 'main.cjs'));
+  fs.copyFileSync(path.join(DESKTOP, 'update-lib.cjs'), path.join(appDir, 'update-lib.cjs'));
+  fs.copyFileSync(path.join(DESKTOP, 'update-runner.cjs'), path.join(appDir, 'update-runner.cjs'));
   fs.copyFileSync(path.join(DESKTOP, 'splash.html'), path.join(appDir, 'splash.html'));
   const dPkg = JSON.parse(fs.readFileSync(path.join(DESKTOP, 'package.json'), 'utf8'));
   delete dPkg.devDependencies; delete dPkg.scripts;

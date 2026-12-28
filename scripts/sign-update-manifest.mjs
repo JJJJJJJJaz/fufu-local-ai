@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+/** 用仓库外的 Ed25519 发布私钥给桌面更新清单 detach-sign；只签原始字节，不做 JSON 重排。用法：FUFU_UPDATE_PRIVATE_KEY=<pem> node scripts/sign-update-manifest.mjs latest-win.json latest-win.json.sig */
+import fs from 'node:fs';import crypto from 'node:crypto';import path from 'node:path';
+const [input,output]=process.argv.slice(2);const keyPath=process.env.FUFU_UPDATE_PRIVATE_KEY||'';if(!input||!output||!keyPath)throw new Error('需要输入清单、输出签名和 FUFU_UPDATE_PRIVATE_KEY 路径（私钥不得提交到仓库）');const raw=fs.readFileSync(path.resolve(input));const sig=crypto.sign(null,raw,crypto.createPrivateKey(fs.readFileSync(path.resolve(keyPath))));fs.writeFileSync(path.resolve(output),sig.toString('base64')+'\n',{encoding:'utf8',mode:0o644});console.log(`signed ${path.basename(input)} -> ${path.basename(output)} (${sig.length} bytes)`);

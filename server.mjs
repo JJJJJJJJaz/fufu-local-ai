@@ -571,7 +571,7 @@ function createGatewayInner(options = {}) {
     if (shuttingDown && pathname !== '/api/ping') throw new HttpError(503, 'host_draining', '主机正在安全停止，暂不接收新请求，请稍后重连。');
 
     if (pathname === '/api/ping' && method === 'GET') {
-      return sendJson(res, 200, { ok: true, app: APP_ID, version: VERSION, serverName: config.serverName, needsSetup, draining: shuttingDown, time: Date.now() });
+      return sendJson(res, 200, { ok: true, app: APP_ID, version: VERSION, serverName: config.serverName, needsSetup, draining: shuttingDown, busy: activeGenerations.size > 0 || backgroundSummaries.size > 0, time: Date.now() });
     }
     if (pathname === '/api/setup/status' && method === 'GET') {
       return sendJson(res, 200, { ok: true, needsSetup, local: isLocalAdminHost(req, boundAdminAddress()), version: VERSION });
