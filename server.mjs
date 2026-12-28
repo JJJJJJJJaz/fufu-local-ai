@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import lockfile from 'proper-lockfile';
 import { execFileSync, execFile } from 'node:child_process';
 import { ConfigStore, APP_ID, APP_NAME, VERSION, randomId } from './src/config.mjs';
+import { ImageService } from './src/comfy.mjs';
 import { Store, publicMessage, publicConversation } from './src/store.mjs';
 import { streamCompletion, estimateUsage, estimateTokens, UpstreamError } from './src/upstream.mjs';
 import {
@@ -358,6 +359,7 @@ function createGatewayInner(options = {}) {
   const isAutomatedFixture = /[\\/]tests[\\/]/i.test(String(process.argv[1] || ''));
   const seedLegacyAdmin = options.legacyDefaultAdmin === true || (options.legacyDefaultAdmin !== false && isAutomatedFixture);
   const store = new Store(dataDir, { seedLegacyAdmin });
+  const imageService = new ImageService(dataDir);
   try { const interrupted = store.recoverInterruptedGenerations(); if (interrupted.length) logger.warn?.('[fufu] interrupted generations recovered:', interrupted.length); } catch (err) { logger.warn?.('[fufu] recover generations failed:', err?.message || err); }
   // 仅在 Store 构造成功且恢复完成后创建定时器，构造早期抛错不会留下悬空 interval。
   leaseInterval = setInterval(() => { try { const now = Date.now(); const renewed = store.renewGenerationLeases(instanceOwnerId, now, now + jobLeaseMs); if (renewed < activeGenerations.size) { for (const entry of activeGenerations.values()) { entry.leaseLost = true; try { entry.abort(); } catch { /* ignore */ } } logger.warn?.('[fufu] generation lease lost; aborted local jobs:', activeGenerations.size - renewed); } const expired = store.recoverInterruptedGenerations(now, instanceOwnerId); if (expired.length) logger.warn?.('[fufu] expired owner generation leases recovered:', expired.length); } catch (err) { logger.warn?.('[fufu] generation lease watchdog failed:', err?.message || err); } }, Math.max(1000, Math.min(Math.floor(jobLeaseMs / 2), Number(env.FUFU_JOB_LEASE_RENEW_MS) || 5000))); leaseInterval.unref?.();
@@ -1501,6 +1503,19 @@ function createGatewayInner(options = {}) {
       const model = config.getModel(m[1]);
       if (!model) throw new HttpError(404, 'model_not_found', '模型不存在。');
       return sendJson(res, 200, { result: await testModel(model) });
+    }
+
+    if (pathname === '/api/admin/image-config' && method === 'GET') {
+      return sendJson(res, 200, { image: imageService.getAdmin(), configured: imageService.configured(), health: await imageService.health() });
+    }
+    if (pathname === '/api/admin/image-config' && method === 'PUT') {
+      const body = await readJson(req, 400000);
+      let image; try { image = imageService.update(body); } catch (err) { throw new HttpError(400, 'invalid_image_config', err.message); }
+      store.addEvent({ type: 'image.config_updated', message: image.enabled ? '电脑端更新并启用了自动生图配置' : '电脑端更新了自动生图配置（未启用）', data: { enabled: image.enabled, hasWorkflow: !!image.workflow } });
+      return sendJson(res, 200, { image, configured: imageService.configured(), health: await imageService.health() });
+    }
+    if (pathname === '/api/admin/image-config/health' && method === 'GET') {
+      return sendJson(res, 200, { health: await imageService.health(), configured: imageService.configured() });
     }
 
     if (pathname === '/api/admin/settings' && method === 'POST') {
