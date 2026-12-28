@@ -10,6 +10,7 @@ import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.content.pm.PackageInfo;
 import android.graphics.Color;
+import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
@@ -68,6 +69,11 @@ import java.security.ProviderException;
 import java.util.Locale;
 
 import org.json.JSONObject;
+import com.google.zxing.BinaryBitmap;
+import com.google.zxing.RGBLuminanceSource;
+import com.google.zxing.Result;
+import com.google.zxing.common.HybridBinarizer;
+import com.google.zxing.qrcode.QRCodeReader;
 
 /**
  * 芙芙 · Android 原生 WebView 壳。
@@ -79,6 +85,7 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
     private static final String PREFS = "fufu_mobile_prefs";
     private static final String KEY_SERVER = "server_url";
+    private static final int REQ_SCAN_CONNECT = 0x51;
     private static final String REPO_URL = "https://github.com/JJJJJJJJaz/fufu-local-ai";
     private static final String VERSION = "0.3.4";
     private static final String KEY_SKIPPED_UPDATE_CODE = "skipped_update_version_code";
@@ -261,7 +268,54 @@ public class MainActivity extends Activity {
         if (data != null && "fufu".equalsIgnoreCase(data.getScheme()) && "admin-pair".equalsIgnoreCase(data.getHost())) { final String raw = data.toString(); runOnUiThread(new Runnable() { @Override public void run() { pairAdminDeviceNative(raw); } }); }
     }
 
-    @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); handleAdminPairingIntent(intent); }
+    @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); handleAdminPairingIntent(intent); handleConnectIntent(intent); }
+
+    private void startConnectScanner() {
+        try {
+            Intent camera = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+            startActivityForResult(camera, REQ_SCAN_CONNECT);
+        } catch (ActivityNotFoundException e) {
+            setupStatus.setText("没有可用的系统相机。可用系统相机扫描电脑端“连接手机”二维码，或手动填写 HTTPS 地址。");
+            setupStatus.setTextColor(Color.parseColor("#FFB454"));
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_SCAN_CONNECT || resultCode != RESULT_OK || data == null) return;
+        try {
+            Object thumb = data.getExtras() == null ? null : data.getExtras().get("data");
+            if (!(thumb instanceof Bitmap)) throw new Exception("no image");
+            Bitmap image = (Bitmap) thumb;
+            int w = image.getWidth(), h = image.getHeight(); int[] pixels = new int[w * h]; image.getPixels(pixels, 0, w, 0, 0, w, h);
+            Result decoded = new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(w, h, pixels))));
+            if (!acceptConnectValue(decoded.getText())) { setupStatus.setText("这不是可用的芙芙电脑绑定二维码。请扫描电脑控制台“连接手机”中带本机 HTTPS 地址的二维码。"); setupStatus.setTextColor(Color.parseColor("#FFB454")); }
+        } catch (Exception e) {
+            setupStatus.setText("没有识别到清晰的二维码。请靠近屏幕、保持稳定后重试，或手动填写服务器地址。"); setupStatus.setTextColor(Color.parseColor("#FFB454"));
+        }
+    }
+
+    private boolean acceptConnectValue(String raw) {
+        if (raw == null) return false; String text = raw.trim(); String value = text;
+        if (text.startsWith("fufu://connect")) {
+            Uri link = Uri.parse(text);
+            if (!"fufu".equalsIgnoreCase(link.getScheme()) || !"connect".equalsIgnoreCase(link.getHost())) return false;
+            value = link.getQueryParameter("server");
+        } else if (!text.matches("(?i)^https://.*")) return false;
+        String normalized = normalizeServer(value);
+        if (normalized == null || !normalized.matches("(?i)^https://.*")) return false;
+        prefs.edit().putString(KEY_SERVER, normalized).apply();
+        serverInput.setText(normalized);
+        loadServer(normalized);
+        return true;
+    }
+
+    private void handleConnectIntent(Intent intent) {
+        if (intent == null) return; Uri data = intent.getData();
+        if (data != null && "fufu".equalsIgnoreCase(data.getScheme()) && "connect".equalsIgnoreCase(data.getHost())) {
+            final String raw = data.toString(); runOnUiThread(new Runnable() { @Override public void run() { if (!acceptConnectValue(raw)) { showSetup(currentServer); setupStatus.setText("绑定链接无效：只接受电脑生成的 fufu://connect HTTPS 地址。"); } } });
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -336,6 +390,7 @@ public class MainActivity extends Activity {
             serverInput.setText(normalized);
             loadServer(normalized);
             handleAdminPairingIntent(getIntent());
+            handleConnectIntent(getIntent());
         }
     }
 
@@ -412,6 +467,9 @@ public class MainActivity extends Activity {
         Button connect = button(getString(R.string.connect), true);
         connect.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { connectClicked(); } });
         card.addView(connect, matchWrap(19));
+        Button scanBind = button("扫码绑定电脑", false);
+        scanBind.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { startConnectScanner(); } });
+        card.addView(scanBind, matchWrap(10));
 
         setupStatus = textView(getString(R.string.setup_hint), 12f, getColor(R.color.fufu_soft), Typeface.NORMAL);
         setupStatus.setGravity(Gravity.CENTER);

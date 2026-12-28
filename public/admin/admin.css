@@ -956,3 +956,12 @@ svg { display: block; }
 .model-scan-missed div { margin-top: 5px; overflow-wrap: anywhere; }
 .loading-state.compact { padding: 8px 0; }
 @media (max-width: 640px) { .model-scan-head { flex-direction: column; } .model-scan-head .btn { align-self: flex-start; } .model-toolbar-actions { width: 100%; } }
+
+/* 连接手机统一入口 */
+.phone-connect-grid { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 22px; align-items: start; }
+.phone-connect-grid > div > strong { display: block; margin-bottom: 10px; }
+.phone-connect-grid small { display: block; margin-top: 12px; line-height: 1.65; color: var(--muted, #7f8a9a); overflow-wrap: anywhere; }
+.phone-connect-qr { display: block; border-radius: 14px; background: #fff; padding: 8px; max-width: 100%; height: auto; }
+.phone-connect-copy p { line-height: 1.7; overflow-wrap: anywhere; }
+.phone-connect-copy code { overflow-wrap: anywhere; word-break: break-all; }
+@media (max-width: 760px) { .phone-connect-grid { grid-template-columns: 1fr; } .phone-connect-qr { margin: 0 auto; } }

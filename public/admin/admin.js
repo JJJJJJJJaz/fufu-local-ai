@@ -969,6 +969,18 @@ function aboutHtml() {
 }
 
 // ============================ 渲染调度 ============================
+function openPhoneConnectModal() {
+  const ov = state.overview || {}; const ts = ov.tailscale || {};
+  const raw = String(ov.server?.publicUrl || (ts.online && ts.funnelActive ? ts.url : '') || '').trim().replace(/\/+$/, '');
+  const url = /^https:\/\//i.test(raw) ? raw : '';
+  if (!url) {
+    els.modalRoot.innerHTML = `<div class="modal-backdrop" data-modal-backdrop><div class="modal" role="dialog" aria-modal="true" aria-labelledby="connectPhoneTitle"><div class="modal-head"><div><p class="modal-kicker">CONNECT PHONE</p><h2 id="connectPhoneTitle">连接手机</h2></div><button class="icon-btn modal-close" type="button" data-action="close-modal" aria-label="关闭">${ICON.x}</button></div><div class="modal-body"><div class="note-box spaced"><strong>手机 HTTPS 入口尚未就绪</strong><p>通用安卓 App 的“扫码绑定电脑”只接受这台电脑生成的 HTTPS 地址。请先在电脑安装并登录 Tailscale，再打开首次配置向导完成 Funnel 授权；成功后回到这里即可复制入口和绑定二维码。</p><p>当前 Tailscale：${esc(ts.available ? (ts.online ? '已在线，Funnel 未生效' : '已安装，未登录或离线') : '本机未检测到')}。</p></div></div></div></div>`;
+    return;
+  }
+  const uri = `fufu://connect?server=${encodeURIComponent(url)}`;
+  const qr = qrcode(0, 'M'); qr.addData(uri); qr.make(); const qrSrc = qr.createDataURL(6, 4);
+  els.modalRoot.innerHTML = `<div class="modal-backdrop" data-modal-backdrop><div class="modal" role="dialog" aria-modal="true" aria-labelledby="connectPhoneTitle"><div class="modal-head"><div><p class="modal-kicker">CONNECT PHONE · 通用绑定入口</p><h2 id="connectPhoneTitle">连接手机</h2></div><button class="icon-btn modal-close" type="button" data-action="close-modal" aria-label="关闭">${ICON.x}</button></div><div class="modal-body"><div class="phone-connect-grid"><div><strong>通用安卓 App 绑定二维码</strong><img id="phoneConnectQr" class="phone-connect-qr" src="${esc(qrSrc)}" alt="芙芙通用App扫码绑定这台电脑二维码" width="220" height="220"><small>安装新版通用 Fufu APK → 打开后点“扫码绑定电脑” → 扫描此码。只保存这台电脑的 HTTPS 地址，不包含账户、密码、邀请码或登录令牌。</small></div><div class="phone-connect-copy"><div class="note-box"><strong>这台电脑的 HTTPS 入口</strong><code id="phoneConnectUrl">${esc(url)}</code></div><p>手机浏览器可直接打开上面的地址；普通成员仍需自行输入用户名、密码登录，新成员需另行使用一次性邀请码注册。</p><p>App 绑定内容：<code id="phoneConnectUri">${esc(uri)}</code></p><div class="backup-buttons"><button class="btn primary small" type="button" data-copy-connect="url">${ICON.copy}复制电脑入口</button><button class="btn soft small" type="button" data-copy-connect="uri">${ICON.copy}复制 App 绑定链接</button><a class="btn ghost small" href="/api/mobile/apk" download>下载通用安卓 App</a></div><small>服务器地址随 Tailscale Funnel 地址变化而变化；手机已有其他保存地址时，扫码或打开绑定链接会明确改绑。</small></div></div></div></div></div>`;
+}
 function renderView() {
   if (state.loading) return;
   updateChrome();
@@ -1473,6 +1485,7 @@ function bindEvents() {
     const btn = e.target.closest('[data-view]');
     if (btn) setView(btn.dataset.view);
   });
+  $('phoneConnectBtn')?.addEventListener('click', openPhoneConnectModal);
   els.refreshBtn.addEventListener('click', async () => {
     els.refreshBtn.disabled = true;
     await refreshData({ withDetail: state.view === 'conversations' });
@@ -1507,6 +1520,11 @@ function bindEvents() {
   els.modalRoot.addEventListener('click', (e) => {
     if (e.target.matches?.('[data-modal-backdrop]')) { closeModal(); return; }
     if (e.target.closest?.('[data-action="close-modal"]')) closeModal();
+    const copyConnect = e.target.closest?.('[data-copy-connect]');
+    if (copyConnect) {
+      const value = copyConnect.dataset.copyConnect === 'url' ? ($('phoneConnectUrl')?.textContent || '') : ($('phoneConnectUri')?.textContent || '');
+      if (value) copyText(value).then((ok) => toast(ok ? (copyConnect.dataset.copyConnect === 'url' ? '已复制这台电脑的手机入口' : '已复制通用 App 的绑定链接') : '复制失败，请长按文本手动复制'));
+    }
   });
   els.modalRoot.addEventListener('submit', handleModalSubmit);
   document.addEventListener('keydown', (e) => {

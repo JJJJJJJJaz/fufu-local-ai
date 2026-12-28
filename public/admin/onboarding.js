@@ -361,9 +361,10 @@ async function testSaved() {
 
 async function enableFunnel() {
   if (s.busy) return;
+  if (!window.confirm('高风险提示：Funnel 会把芙芙登录入口开放给整个互联网。\n\n请确保管理员使用独立强密码，不要分享邀请码给不信任的人。\n\n确认开启 Tailscale Funnel 吗？')) return;
   s.busy = true; s.funnelError = ''; s.funnelMessage = ''; s.error = ''; render();
   try {
-    const res = await hooks.api('/api/admin/funnel', { method: 'POST', body: { action: 'enable' } });
+    const res = await hooks.api('/api/admin/funnel', { method: 'POST', body: { action: 'enable', acknowledgePublicRisk: true } });
     s.funnelMessage = res?.message || 'Funnel 操作完成';
     await hooks.refreshData({ silent: true });
   } catch (err) {

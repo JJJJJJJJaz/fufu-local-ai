@@ -21,8 +21,8 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ANDROID = path.resolve(HERE, '..');
 const REPO = path.resolve(ANDROID, '..');
-const VERSION = '0.3.4';
-const VERSION_CODE = '8';
+const VERSION = '0.3.5';
+const VERSION_CODE = '9';
 const args = Object.fromEntries(process.argv.slice(2).map((a) => { const i = a.indexOf('='); return i < 0 ? [a.replace(/^--/, ''), '1'] : [a.slice(2, i), a.slice(i + 1)]; }));
 const SDK = path.resolve(args.sdk || process.env.ANDROID_SDK_ROOT || process.env.ANDROID_HOME || '');
 const BT = path.join(SDK, 'build-tools', args['build-tools'] || '36.0.0');
@@ -95,11 +95,12 @@ function main() {
 
   const javaFiles = [...walk(path.join(src, 'java'), '.java'), ...walk(gen, '.java')];
   log('javac', javaFiles.length, 'source files');
-  run('javac', ['-encoding', 'UTF-8', '-source', '11', '-target', '11', '-Xlint:-options', '-classpath', androidJar, '-d', classes, ...javaFiles]);
+  const zxingJar = path.join(ANDROID, 'vendor', 'zxing-core-3.5.3.jar'); need(zxingJar, '缺少内置扫码解码库');
+  run('javac', ['-encoding', 'UTF-8', '-source', '11', '-target', '11', '-Xlint:-options', '-classpath', androidJar + path.delimiter + zxingJar, '-d', classes, ...javaFiles]);
   log('d8 dex');
   const classFiles = walk(classes, '.class');
   if (!classFiles.length) throw new Error('javac 没有生成 class 文件。');
-  run('java', ['-cp', d8Jar, 'com.android.tools.r8.D8', '--release', '--min-api', '26', '--lib', androidJar, '--output', dex, ...classFiles]);
+  run('java', ['-cp', d8Jar, 'com.android.tools.r8.D8', '--release', '--min-api', '26', '--lib', androidJar, '--output', dex, ...classFiles, zxingJar]);
   need(path.join(dex, 'classes.dex'));
   log('insert classes.dex into APK');
   run('jar', ['--update', '--file', unsigned, '-C', dex, 'classes.dex']);
