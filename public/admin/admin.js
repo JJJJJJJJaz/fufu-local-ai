@@ -118,6 +118,7 @@ const state = {
   modelScan: null,
   modelScanning: false,
   modelScanError: '',
+  imageConfig: null,
   modal: null,
   loading: true,
   refreshing: false,
@@ -266,7 +267,7 @@ async function refreshData({ silent = false, withDetail = false } = {}) {
   const epoch = state.dataEpoch;
   try {
     const q = state.view === 'conversations' ? state.convQuery : '';
-    const [overview, modelsRes, devicesRes, convRes, eventsRes, accountsRes, invitationsRes, backupsRes, adminDevicesRes] = await Promise.all([
+    const [overview, modelsRes, devicesRes, convRes, eventsRes, accountsRes, invitationsRes, backupsRes, adminDevicesRes, imageRes] = await Promise.all([
       api('/api/admin/overview'),
       api('/api/admin/models'),
       api('/api/admin/devices'),
@@ -275,7 +276,8 @@ async function refreshData({ silent = false, withDetail = false } = {}) {
       api('/api/admin/accounts'),
       api('/api/admin/invitations'),
       api('/api/admin/backups'),
-      api('/api/admin/admin-devices')
+      api('/api/admin/admin-devices'),
+      api('/api/admin/image-config')
     ]);
     // 数据清理等破坏性操作会递增 epoch；已经过期的在途响应不得把旧数据写回来。
     if (epoch !== state.dataEpoch) return;
@@ -289,6 +291,7 @@ async function refreshData({ silent = false, withDetail = false } = {}) {
     state.backups = backupsRes.backups || [];
     state.adminDevices = adminDevicesRes.devices || [];
     state.adminDevicePolicy = adminDevicesRes;
+    state.imageConfig = imageRes;
     state.lastRestore = backupsRes.lastRestore || null;
     state.guiRestoreAvailable = !!backupsRes.guiRestoreAvailable;
     state.loading = false;
@@ -569,12 +572,33 @@ function modelScanHtml() {
     ${unreachable.length ? `<details class="model-scan-missed"><summary>查看已探测但未发现的 ${unreachable.length} 个候选</summary>${unreachable.map((c) => `<div><code>${esc(c.baseUrl)}</code> · ${c.reason === 'auth' ? '认证失败：检查已保存的 API Key' : c.reason === 'http' ? '服务返回错误状态' : c.reason === 'invalid' ? '响应不是有效模型列表' : c.reason === 'empty' ? '模型列表为空，请先拉取或加载模型' : '未运行或端口不可达'}</div>`).join('')}</details>` : ''}
   </section>`;
 }
+function imageSettingsHtml() {
+  const data = state.imageConfig || { image: { enabled: false, url: 'http://127.0.0.1:8188', workflow: null, mapping: {}, timeoutMs: 300000 }, health: null };
+  const c = data.image || {}, m = c.mapping || {}, health = data.health || {};
+  const pair = (p) => Array.isArray(p) ? p.join(',') : '';
+  const workflowText = c.workflow ? JSON.stringify(c.workflow, null, 2) : '';
+  return `<section class="card model-scan-panel image-config-panel"><details ${data.configured ? '' : 'open'}><summary><strong>图像生成 · 通用 ComfyUI 后端</strong> <span class="badge ${data.configured ? 'local' : ''}">${data.configured ? '自动生图已启用' : '未启用 · 普通聊天不受影响'}</span> <small>${health.ok ? 'ComfyUI 在线' : esc(health.error || '尚未检测')}</small></summary>
+    <p class="view-lead">不捆绑任何模型。管理员连接自己安装的 ComfyUI，并导入自己的 API 格式工作流；只把白名单字段交给当前对话模型规划。启用后，只有明确要求创建新图片才触发；不支持结构化输出的模型不会自动生图。</p>
+    <form id="imageConfigForm" class="form-grid">
+      <div class="field"><label for="img-enabled"><input id="img-enabled" name="enabled" type="checkbox" ${c.enabled ? 'checked' : ''}> 启用自动本地生图</label></div>
+      <div class="field"><label for="img-url">ComfyUI 地址 <em>仅你本机或可信内网</em></label><input id="img-url" name="url" type="url" required value="${esc(c.url || 'http://127.0.0.1:8188')}"></div>
+      <div class="field full"><label for="img-workflow">API 格式工作流 JSON <em>管理员自己提供，不随芙芙分发任何 checkpoint/LoRA/节点</em></label><textarea id="img-workflow" name="workflow" rows="7" spellcheck="false" placeholder="粘贴 ComfyUI 导出的 API 格式工作流对象">${esc(workflowText)}</textarea></div>
+      <div class="field"><label for="img-map-positive">正向提示词映射</label><input id="img-map-positive" name="positive" value="${esc(pair(m.positive))}" placeholder="节点ID,输入名 例：6,text" required></div>
+      <div class="field"><label for="img-map-negative">负向提示词映射 <em>可选</em></label><input id="img-map-negative" name="negative" value="${esc(pair(m.negative))}" placeholder="23,text"></div>
+      <div class="field"><label for="img-map-width">宽度映射</label><input id="img-map-width" name="width" value="${esc(pair(m.width))}" placeholder="10,width" required></div>
+      <div class="field"><label for="img-map-height">高度映射</label><input id="img-map-height" name="height" value="${esc(pair(m.height))}" placeholder="10,height" required></div>
+      <div class="field"><label for="img-map-seed">Seed 映射</label><input id="img-map-seed" name="seed" value="${esc(pair(m.seed))}" placeholder="11,seed" required></div>
+      <div class="field"><label for="img-timeout">超时秒数</label><input id="img-timeout" name="timeout" type="number" min="10" max="1800" value="${Number(c.timeoutMs || 300000) / 1000}"></div>
+      <div class="field full"><p class="confirm-error" id="imageConfigError" role="alert" hidden></p><div class="backup-buttons"><button class="btn primary small" type="submit">保存图像配置</button><button class="btn ghost small" type="button" data-action="image-health">${ICON.refresh}检查连接</button></div><small>第一版仅文生图，默认每次最多1张。模型只生成提示词/画幅/seed；节点类型、底模、LoRA与路径均固定在你导入的工作流中。</small></div>
+    </form></details></section>`;
+}
 function modelsHtml() {
   return `<div class="page-fade">
     <div class="view-toolbar">
       <p class="view-lead">在这里决定<strong>哪些模型可以给手机使用</strong>。本机模型与第三方 OpenAI 兼容 API 用同一套配置；API Key 只保存在这台电脑上，永远不会下发到手机。</p>
       <div class="model-toolbar-actions"><button class="btn soft" type="button" data-action="scan-local-models" ${state.modelScanning ? 'disabled' : ''}>${ICON.search || ICON.refresh}扫描本机模型</button><button class="btn primary" type="button" data-action="add-model">${ICON.plus}添加模型</button></div>
     </div>
+    ${imageSettingsHtml()}
     ${modelScanHtml()}
     ${state.models.length ? `<div class="models-grid">${state.models.map((m) => {
       const res = state.testResults[m.id];
@@ -1350,6 +1374,7 @@ async function handleViewClick(e) {
     if (action === 'toggle-model') return toggleModel(id, actionEl);
     if (action === 'test-model') return testModel(id);
     if (action === 'scan-local-models') return scanLocalModels();
+    if (action === 'image-health') { try { const res = await api('/api/admin/image-config/health'); state.imageConfig = { ...(state.imageConfig || {}), ...res }; renderView(); toast(res.health?.ok ? '已连接本机 ComfyUI' : ('连接失败：' + (res.health?.error || '不可达'))); } catch (err) { toast(err?.message || '检查连接失败'); } return; }
     if (action === 'use-local-model') {
       const configId = actionEl.dataset.configId || '';
       const existing = configId ? state.models.find((m) => m.id === configId) : null;
@@ -1525,6 +1550,10 @@ function bindEvents() {
       return;
     }
     if (e.target.id === 'settingsForm') handleSettingsSubmit(e);
+    if (e.target.id === 'imageConfigForm') {
+      e.preventDefault(); const f = new FormData(e.target); const errEl = $('imageConfigError'); const pair = (name) => { const t = String(f.get(name) || '').trim(); if (!t) return null; const parts = t.split(','); if (parts.length !== 2 || !parts[0].trim() || !parts[1].trim()) throw new Error(name + ' 映射格式必须为 节点ID,输入名'); return [parts[0].trim(), parts[1].trim()]; };
+      try { const wt = String(f.get('workflow') || '').trim(); let workflow = null; if (wt) { try { workflow = JSON.parse(wt); } catch { throw new Error('工作流不是有效 JSON'); } } const mapping = { positive: pair('positive'), negative: pair('negative'), width: pair('width'), height: pair('height'), seed: pair('seed') }; const btn = e.target.querySelector('button[type="submit"]'); if (btn) btn.disabled = true; try { const res = await api('/api/admin/image-config', { method: 'PUT', body: { enabled: f.get('enabled') === 'on', url: String(f.get('url') || ''), workflow, mapping, timeoutMs: Number(f.get('timeout') || 300) * 1000 } }); state.imageConfig = res; renderView(); toast(res.configured ? '自动生图配置已保存并启用' : '图像配置已保存（未启用）'); } finally { if (btn) btn.disabled = false; } } catch (err) { if (errEl) { errEl.hidden = false; errEl.textContent = err?.message || '保存图像配置失败'; } toast(err?.message || '保存图像配置失败'); }
+    }
   });
   els.viewRoot.addEventListener('input', (e) => {
     if (e.target.id === 'convSearch') {

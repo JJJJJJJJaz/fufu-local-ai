@@ -974,3 +974,7 @@ svg { display: block; }
 .btn.danger { border-color: transparent; background: #c83e4e; color: #fff; }
 .btn.danger:hover { background: #d94858; }
 .btn.danger:disabled { opacity: .6; cursor: wait; }
+
+.image-config-panel textarea { width:100%; font-family:ui-monospace,Consolas,monospace; font-size:12px; line-height:1.55; }
+.image-config-panel summary { cursor:pointer; display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+
